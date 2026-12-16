@@ -36,6 +36,14 @@ var reduced_motion := false:
 		if is_node_ready():
 			_render(_clock)
 			_logo.set_shader_parameter("sweep", -1.0)
+			_sync_avatar_renderer()
+## The wallet selects this before the view enters the tree.
+var character_id := "pearl":
+	set(value):
+		character_id = value.to_lower()
+		if is_node_ready():
+			_build_avatar()
+			_render(_clock)
 var _clock := 0.0
 var _elapsed := 0.0
 var _logo: ShaderMaterial
@@ -47,6 +55,14 @@ var _shadow: TextureRect
 var _pearl: TextureRect
 var _vein: PearlTrace
 var _active := true
+var _runner_view: SubViewport
+var _runner_sprite: TextureRect
+var _runner_mount: Node3D
+var _runner: Node3D
+var _runner_camera: Camera3D
+const RUNNER_SURFACE := Vector2(132.0, 150.0)
+const RUNNER_PIXELS := Vector2i(264, 300)
+const RUNNER_PATH := "res://runner_rig.gd"
 
 class TrailInk extends Node2D:
 	var start := Vector2.ZERO
@@ -123,13 +139,17 @@ func _ready() -> void:
 	_pearl = _sprite(preload("res://assets/home_motion/marble.png"),Rect2(0,0,86,86))
 	_vein = PearlTrace.new()
 	add_child(_vein)
+	_build_avatar()
+	visibility_changed.connect(_sync_avatar_renderer)
 	_render(0.0)
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED:
 		_active = false
+		_sync_avatar_renderer()
 	elif what == NOTIFICATION_APPLICATION_RESUMED:
 		_active = true
+		_sync_avatar_renderer()
 
 func _sprite(tex: Texture2D, box: Rect2) -> TextureRect:
 	var layer := TextureRect.new()
@@ -213,7 +233,7 @@ func _render(now: float) -> void:
 		_draw_landing(2,-1.0)
 		_ribbon.amount = 0.0
 		_ribbon.queue_redraw()
-		_place_pearl(CENTERS[2],0.0,.42)
+		_place_actor(CENTERS[2],0.0,.42,-1.0)
 		return
 	var ground: Vector2 = CENTERS[0]
 	var lift := 0.0
@@ -264,21 +284,141 @@ func _render(now: float) -> void:
 	_ribbon.amount = trail_amount
 	_ribbon.paint = Color.from_hsv(fposmod(_clock*.34,1.),.73,.97) if rainbow else paint
 	_ribbon.start = trail_from
-	_ribbon.end = ground - Vector2(22.,32.+lift)
+	_ribbon.end = ground - (Vector2(9.,5.+lift) if is_instance_valid(_runner) else Vector2(22.,32.+lift))
 	_ribbon.clock = now
 	_ribbon.queue_redraw()
-	_place_pearl(ground,lift,tilt)
+	_place_actor(ground,lift,tilt,now)
 
 func _settle(t: float) -> float:
 	return -2.6*sin(clampf(t/.12,0.,1.)*TAU)*(1.-clampf(t/.12,0.,1.))
 
-func _place_pearl(ground: Vector2, lift: float, angle: float) -> void:
+func _place_actor(ground: Vector2, lift: float, angle: float, now: float) -> void:
 	var air := clampf(lift/75.,0.,1.)
 	_shadow.size = Vector2(lerpf(67.,94.,air),lerpf(28.,39.,air))
 	_shadow.position = ground + Vector2(3.,3.) - _shadow.size*.5
 	_shadow.modulate = Color(.39,.55,.83,lerpf(.80,.35,air))
+	if is_instance_valid(_runner):
+		_place_runner(ground,lift,now)
+		return
 	var center := ground-Vector2(0.,40.+lift)
 	_pearl.position = center - _pearl.size*.5
 	_vein.position = center
 	_vein.angle = angle
 	_vein.queue_redraw()
+
+func _build_avatar() -> void:
+	if is_instance_valid(_runner_sprite):
+		_runner_sprite.hide()
+		_runner_sprite.queue_free()
+	if is_instance_valid(_runner_view):
+		_runner_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_runner_view.queue_free()
+	_runner = null
+	_runner_view = null
+	_runner_sprite = null
+	_pearl.show()
+	_vein.show()
+	if character_id not in ["kai", "nova", "pip", "bolt", "moss"] or not ResourceLoader.exists(RUNNER_PATH):
+		return
+	var rig_script: Script = load(RUNNER_PATH)
+	_runner = rig_script.new() as Node3D
+	if not is_instance_valid(_runner):
+		return
+
+	_runner_view = SubViewport.new()
+	_runner_view.size = RUNNER_PIXELS
+	_runner_view.transparent_bg = true
+	_runner_view.own_world_3d = true
+	_runner_view.msaa_3d = Viewport.MSAA_2X
+	_runner_view.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	_runner_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_runner_view)
+
+	var world := Node3D.new()
+	_runner_view.add_child(world)
+	_runner_mount = Node3D.new()
+	world.add_child(_runner_mount)
+	_runner.setup(character_id)
+	_runner_mount.add_child(_runner)
+
+	var env_node := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_CLEAR_COLOR
+	env.background_color = Color(0.,0.,0.,0.)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("#f2dfd1")
+	env.ambient_light_energy = .68
+	env_node.environment = env
+	world.add_child(env_node)
+	var key := DirectionalLight3D.new()
+	key.light_color = Color("#fff0de")
+	key.light_energy = 1.2
+	key.rotation_degrees = Vector3(-34,-33,0)
+	world.add_child(key)
+	var fill := DirectionalLight3D.new()
+	fill.light_color = Color("#dce6ff")
+	fill.light_energy = .48
+	fill.rotation_degrees = Vector3(-19,136,0)
+	world.add_child(fill)
+
+	_runner_camera = Camera3D.new()
+	_runner_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	_runner_camera.position = Vector3(0.,2.72,5.3)
+	_runner_camera.size = 2.34
+	world.add_child(_runner_camera)
+	_runner_camera.look_at(Vector3(0.,.88,0.))
+	_runner_camera.current = true
+	_runner_sprite = _sprite(_runner_view.get_texture(),Rect2(Vector2.ZERO,RUNNER_SURFACE))
+	_runner_sprite.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_pearl.hide()
+	_vein.hide()
+	_sync_avatar_renderer()
+
+func _sync_avatar_renderer() -> void:
+	if not is_instance_valid(_runner_view):
+		return
+	if not _active or not is_visible_in_tree():
+		_runner_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	elif reduced_motion:
+		_runner_view.render_target_update_mode = SubViewport.UPDATE_ONCE
+	else:
+		_runner_view.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+
+func _place_runner(ground: Vector2, lift: float, now: float) -> void:
+	var heading := 0.0
+	var jump_phase := -1.0
+	var landing := -1.0
+	if not reduced_motion and now >= 0.:
+		if now < LEFT_TOUCH:
+			jump_phase = clampf(now/LEFT_TOUCH,0.,1.)
+		elif now < TO_MIDDLE:
+			landing = now-LEFT_TOUCH
+		elif now < MIDDLE_TOUCH:
+			heading = 1.31*smoothstep(TO_MIDDLE,TO_MIDDLE+.075,now)
+			jump_phase = (now-TO_MIDDLE)/HOP
+		elif now < TO_RIGHT:
+			heading = 1.31
+			landing = now-MIDDLE_TOUCH
+		elif now < RIGHT_TOUCH:
+			heading = 1.31
+			jump_phase = (now-TO_RIGHT)/HOP
+		elif now < HOLD_END:
+			heading = lerpf(1.31,.27,smoothstep(RIGHT_TOUCH,RIGHT_TOUCH+.20,now))
+			landing = now-RIGHT_TOUCH
+		else:
+			heading = lerpf(.27,-1.31,smoothstep(HOLD_END,HOLD_END+.086,now))
+			heading *= 1.-smoothstep(HOLD_END+RETURN_TIME-.10,HOLD_END+RETURN_TIME,now)
+			jump_phase = (now-HOLD_END)/RETURN_TIME
+	_runner.face(Vector2(sin(heading),cos(heading)),true)
+	if jump_phase >= 0.:
+		_runner.stride(jump_phase*.92,.83)
+	else:
+		_runner.idle(now,reduced_motion)
+	var squash := 0.
+	if landing >= 0. and landing < .12:
+		squash = .12*sin((landing/.12)*PI)
+	_runner_mount.scale = Vector3(1.+squash*.2,1.-squash,1.+squash*.2)
+	if _runner_camera.is_inside_tree():
+		var pixel := _runner_camera.unproject_position(Vector3.ZERO)
+		var pivot := pixel * (RUNNER_SURFACE/Vector2(RUNNER_PIXELS))
+		_runner_sprite.position = ground - Vector2(0.,lift) - pivot

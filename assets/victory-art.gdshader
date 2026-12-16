@@ -25,7 +25,7 @@ void fragment(){
  footer=vec2(.5+(footer.x-.5)*(1.+.075*compress),.881+(footer.y-.881)*(1.+.10*compress)-.003*compress);
  vec3 footer_art=texture(TEXTURE,footer).rgb;
  float next_zone=smoothstep(.844,.857,footer.y)*(1.-smoothstep(.939,.949,footer.y));
- if (hide_next) footer_art=mix(footer_art,cream(UV),next_zone);
+ if (hide_next) footer_art=mix(footer_art,cream(UV),max(next_zone,smoothstep(.930,.948,footer.y)));
  vec3 under=mix(cream(UV),footer_art,smoothstep(.834,.853,footer.y)*stats_alpha);
  vec3 art=texture(TEXTURE,p).rgb;
  float glow=exp(-pow((p.x+p.y*.30-sheen)*27.,2.));

@@ -10,6 +10,8 @@ var title := ""
 var first := 1
 var last := 6
 var pigment := Color("#f32654")
+var character_id := "pearl"
+var cameo
 var reduced := false
 var elapsed := 0.0
 var ended := false
@@ -47,10 +49,16 @@ func _ready() -> void:
 					best=widest
 	for i in range(lines.size()):
 		_type(lines[i],Rect2(0,51.+50.*i,372,58),px,INK,Color("#fff7e9"),true)
-	underline_y=488.+50.*(lines.size()-1)
-	_type("Levels %02d–%02d" % [first,last],Rect2(0,162.+50.*(lines.size()-1),372,40),24,Color("#87512e"),Color("#fff4df"))
+	underline_y=488.+50.*(lines.size()-1)+(34. if character_id!="pearl" else 0.)
+	_type("Levels %02d–%02d" % [first,last],Rect2(0,162.+50.*(lines.size()-1)+(32. if character_id!="pearl" else 0.),372,40),24,Color("#87512e"),Color("#fff4df"))
 	_type("Tap to skip",Rect2(0,307,372,35),16,Color("#83594b"),Color.TRANSPARENT)
 	pearl=_pearl_texture()
+	if character_id!="pearl":
+		cameo=preload("res://avatar_strip.gd").new()
+		cameo.ids.assign([character_id])
+		cameo.reduced=reduced
+		cameo.size=Vector2(61,65)
+		add_child(cameo)
 	var colors:=Gradient.new()
 	colors.colors=PackedColorArray([Color("#fff5e5"),Color("#fbe0bf")])
 	cream=GradientTexture2D.new()
@@ -115,6 +123,13 @@ func _tick_visuals() -> void:
 		title_group.position=Vector2(24.+depart*430.,352.+up)
 		title_group.scale=Vector2.ONE*(lerpf(.90,1.035,arrive)-.035*smoothstep(.67,.81,elapsed))
 		title_group.modulate.a=smoothstep(.36,.54,elapsed)*(1.-smoothstep(2.06,2.18,elapsed))
+	if is_instance_valid(cameo):
+		var roll:=smoothstep(.30,.79,elapsed)
+		var dep:=pow(clampf((elapsed-1.82)/.38,0.,1.),1.7)
+		cameo.position=Vector2(lerpf(69.,336.,roll)+dep*363.-30.,underline_y-60.)
+		cameo.modulate.a=smoothstep(.3,.44,elapsed)*(1.-smoothstep(2.11,2.2,elapsed))
+		if not reduced: cameo.run_distance(roll*5.4+dep*6.1,.82 if elapsed<.80 or elapsed>1.82 else 0.)
+		else: cameo.modulate.a=0.
 	queue_redraw()
 
 func _draw() -> void:
@@ -123,6 +138,10 @@ func _draw() -> void:
 	if cream: draw_texture_rect(cream,Rect2(0,0,420,960),false,Color(1,1,1,cover))
 	else: draw_rect(Rect2(0,0,420,960),Color(.999,.921,.831,cover))
 	if reduced or not pearl or elapsed<.3: return
+	var entry_sweep:=smoothstep(.30,.65,elapsed)*(1.-smoothstep(.63,.91,elapsed))
+	if entry_sweep>0.:
+		var sweep_x:=lerpf(-90.,465.,smoothstep(.30,.68,elapsed))
+		draw_rect(Rect2(sweep_x-100.,underline_y-11.,160.,23.),Color(pigment.r,pigment.g,pigment.b,entry_sweep*.14))
 	var roll:=smoothstep(.30,.79,elapsed)
 	var accelerate:=pow(clampf((elapsed-1.82)/.38,0.,1.),1.7)
 	var drift:=accelerate*363.
@@ -139,7 +158,7 @@ func _draw() -> void:
 		draw_polyline(ribbon,pigment.darkened(.24),7.,true)
 		draw_polyline(highlight,pigment.lightened(.12),4.6,true)
 		draw_polyline(highlight,pigment.lightened(.62),1.1,true)
-	if x<455.:
+	if x<455. and not is_instance_valid(cameo):
 		var y:=underline_y-17.+sin(roll*PI*1.24)*10.-roll*6.
 		draw_texture_rect(pearl,Rect2(x-17,y-16,34,38),false,Color(1,1,1,smoothstep(.3,.40,elapsed)))
 	var alpha:=smoothstep(.66,.87,elapsed)*(1.-smoothstep(1.80,2.03,elapsed))

@@ -8,6 +8,9 @@ const PRICES := {
 	"raspberry": 0, "ocean": 600, "mint": 300, "mango": 400,
 	"violet": 700, "ice": 1000, "rainbow": 1500,
 }
+const CHARACTER_PRICES := {
+	"pearl": 0, "kai": 400, "nova": 400, "pip": 600, "bolt": 800, "moss": 1000,
+}
 const WALLET_VERSION := 1
 const LEGACY_LEVELS := 24
 const DEFAULTS := {
@@ -16,6 +19,7 @@ const DEFAULTS := {
 	"layout_rev": 3, "wallet_version": 0, "coins": 0, "hint_uses": 0,
 	"paint_owned": {"raspberry": true}, "equipped_paint": "raspberry",
 	"last_payout": {},
+	"ownedCharacterIds": ["pearl"], "equippedCharacterId": "pearl", "store_tab": "paints",
 }
 # Keep this Dictionary's identity so the settings and the UI share one save.
 var data: Dictionary = DEFAULTS.duplicate(true)
@@ -50,6 +54,8 @@ func load_save(path := SAVE_PATH, persistent := true) -> Error:
 			var received: Variant = candidate[key]
 			if expected is Dictionary and not received is Dictionary:
 				candidate[key] = expected.duplicate(true)
+			elif expected is Array and not received is Array:
+				candidate[key] = expected.duplicate(true)
 			elif expected is bool and not received is bool:
 				candidate[key] = expected
 		if not raw.has("layout_rev"):
@@ -64,6 +70,11 @@ func load_save(path := SAVE_PATH, persistent := true) -> Error:
 			if int(candidate.run.get("level", -1)) > 0:
 				candidate.run = {}
 			candidate.layout_rev = 3
+
+	if not candidate.ownedCharacterIds.has("pearl"):
+		candidate.ownedCharacterIds.append("pearl")
+	if candidate.store_tab not in ["paints", "characters"]:
+		candidate.store_tab = "paints"
 
 	if int(candidate.wallet_version) < WALLET_VERSION:
 		var credit := 0
@@ -154,6 +165,36 @@ func equip_paint(id: String) -> Error:
 	next.equipped_paint = id
 	return _commit(next)
 
+func active_character() -> String:
+	var id := str(data.equippedCharacterId)
+	return id if owns_character(id) else "pearl"
+
+func owns_character(id: String) -> bool:
+	return id == "pearl" or (CHARACTER_PRICES.has(id) and data.ownedCharacterIds.has(id))
+
+func buy_character(id: String) -> Error:
+	if not CHARACTER_PRICES.has(id):
+		return ERR_INVALID_PARAMETER
+	if owns_character(id):
+		return ERR_ALREADY_IN_USE
+	var cost := int(CHARACTER_PRICES[id])
+	if balance() < cost:
+		return ERR_UNAVAILABLE
+	var next := data.duplicate(true)
+	next.coins = balance() - cost
+	next.ownedCharacterIds.append(id)
+	next.equippedCharacterId = id
+	return _commit(next)
+
+func equip_character(id: String) -> Error:
+	if not owns_character(id):
+		return ERR_UNAVAILABLE
+	if active_character() == id:
+		return OK
+	var next := data.duplicate(true)
+	next.equippedCharacterId = id
+	return _commit(next)
+
 func buy_hint() -> Error:
 	if balance() < HINT_PRICE:
 		return ERR_UNAVAILABLE
@@ -192,7 +233,7 @@ func _commit(next: Dictionary) -> Error:
 		var file := FileAccess.open(pending, FileAccess.WRITE)
 		if file == null:
 			return FileAccess.get_open_error()
-		file.store_string(JSON.stringify(next))
+		file.store_string(JSON.stringify(next, "", true, true))
 		file.flush()
 		var result := file.get_error()
 		file.close()

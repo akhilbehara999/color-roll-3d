@@ -25,6 +25,24 @@ var assembly_tween: Tween
 var assembly_drop: Tween
 var _rolling_paint := {}
 var _crossing_offset := -1
+var runner: Node3D
+var character_id := "pearl"
+var _runner_facing := Vector2.DOWN
+var _runner_distance := 0.
+var _runner_last_strength := 0.
+var _runner_running := false
+var _runner_idle_clock := 0.
+var _runner_anim: Tween
+var _speck_meshes: Array[MeshInstance3D] = []
+var _speck_timers := PackedFloat32Array()
+var _speck_material: StandardMaterial3D
+var _speck_next := 0
+var _foot_contact := -1
+
+const RUNNER_SCRIPT := "res://runner_rig.gd"
+const RUNNERS := ["kai","nova","pip","bolt","moss"]
+const SPECK_COUNT := 5
+const SPECK_TIME := .145
 
 const TILE_Y := 0.095
 const BALL_RADIUS := 0.425
@@ -48,13 +66,24 @@ func _ready() -> void:
 	add_child(sv)
 	texture = sv.get_texture()
 	resized.connect(_fit)
+	visibility_changed.connect(_sync_visibility)
 	_fit()
+	_sync_visibility()
 
 func _fit() -> void:
 	if is_instance_valid(sv):
 		sv.size = Vector2i(maxi(2,roundi(size.x*1.4)),maxi(2,roundi(size.y*1.4)))
 
-func build(cells: Array, pads: Array, active: int, coat: Variant, contrast: bool, mode := "game", walls: Array = [], paint_color: Color = RASPBERRY, rainbow := false) -> void:
+func build(cells: Array, pads: Array, active: int, coat: Variant, contrast: bool, mode := "game", walls: Array = [], paint_color: Color = RASPBERRY, rainbow := false, appearance := "pearl") -> void:
+	_cancel_runner_animation()
+	runner=null
+	_speck_meshes.clear()
+	_speck_timers.clear()
+	_speck_material=null
+	_runner_facing=Vector2.DOWN
+	_runner_distance=0.
+	_runner_running=false
+	_runner_idle_clock=0.
 	if is_instance_valid(space): space.free()
 	meshes.clear()
 	mats.clear()
@@ -204,19 +233,166 @@ func build(cells: Array, pads: Array, active: int, coat: Variant, contrast: bool
 		# One orthographic fit. Only the tray and marble count, not the floor shadow.
 		var tilt:=atan2(5.2,11.68)
 		var projected_height:=depth*cos(tilt)+.86*sin(tilt)
-		var desired_width:=minf(size.x-10.,369.)
+		var desired_width:=clampf(size.x-10.,1.,369.)
 		camera.size = maxf(wide*size.y/desired_width,projected_height/.94)
 		camera.position = Vector3(0,11.7,5.2)
 	space.add_child(camera)
 	camera.look_at(Vector3(0,0.02,0),Vector3.UP)
+	set_character(appearance)
+
+func _sync_visibility() -> void:
+	if not is_instance_valid(sv): return
+	var onscreen:=is_visible_in_tree()
+	sv.render_target_update_mode=SubViewport.UPDATE_ALWAYS if onscreen else SubViewport.UPDATE_DISABLED
+	set_process(onscreen and is_instance_valid(runner))
+
+func _process(delta: float) -> void:
+	if not is_instance_valid(runner): return
+	if not _runner_running and not (_runner_anim and _runner_anim.is_running()):
+		_runner_idle_clock+=delta
+		runner.call("idle",_runner_idle_clock,reduced)
+	for i in range(_speck_timers.size()):
+		if _speck_timers[i]<=0.: continue
+		_speck_timers[i]=maxf(0.,_speck_timers[i]-delta)
+		_speck_meshes[i].visible=_speck_timers[i]>0.
+		_speck_meshes[i].scale=Vector3.ONE*(.2+.8*(_speck_timers[i]/SPECK_TIME))
+
+func _cancel_runner_animation() -> void:
+	if _runner_anim and _runner_anim.is_valid(): _runner_anim.kill()
+	_runner_anim=null
+
+func set_character(id: String) -> void:
+	var safe:=id.strip_edges().to_lower()
+	if not RUNNERS.has(safe): safe="pearl"
+	if not is_instance_valid(ball) or not is_instance_valid(space): return
+	# Re-equipping the same runner keeps its current heading without recreating nodes.
+	if safe==character_id and is_instance_valid(runner): return
+	_cancel_runner_animation()
+	clear_character_particles()
+	if is_instance_valid(runner):
+		runner.hide()
+		runner.queue_free()
+	runner=null
+	character_id="pearl"
+	ball.show()
+	_runner_running=false
+	if safe!="pearl" and ResourceLoader.exists(RUNNER_SCRIPT):
+		var script: Script=load(RUNNER_SCRIPT)
+		runner=script.new()
+		space.add_child(runner)
+		runner.call("setup",safe)
+		runner.call("face",_runner_facing,true)
+		runner.call("idle",0.,reduced)
+		character_id=safe
+		_sync_runner_position()
+		ball.hide()
+	_sync_visibility()
+
+func get_character_facing() -> Vector2:
+	return _runner_facing
+
+func set_character_facing(direction: Vector2) -> void:
+	if not direction.is_finite() or direction.length_squared()<.001: return
+	_runner_facing=direction.normalized()
+	if is_instance_valid(runner): runner.call("face",_runner_facing,true)
+
+func _sync_runner_position() -> void:
+	if is_instance_valid(runner) and is_instance_valid(ball):
+		runner.position=ball.position-Vector3.UP*BALL_RADIUS
+
+func _begin_runner_travel(shift: Vector3, backwards: bool, seconds: float) -> void:
+	_cancel_runner_animation()
+	trail_shadow.scale=Vector3.ONE
+	if backwards:
+		clear_character_particles()
+	elif shift.length_squared()>.00001:
+		_runner_facing=Vector2(shift.x,shift.z).normalized()
+		if is_instance_valid(runner):
+			runner.call("face",_runner_facing,reduced,minf(.075,seconds*.25))
+	_runner_running=is_instance_valid(runner)
+	_runner_last_strength=0.
+	_foot_contact=-1
+
+func _stride_runner(distance: float, travelled: float, backwards: bool) -> void:
+	if not _runner_running or not is_instance_valid(runner): return
+	var progress:=travelled/maxf(distance,.001)
+	# The final step compresses to land precisely where the existing swipe stops.
+	var shorten:=1.-.32*smoothstep(.80,1.,progress)
+	_runner_last_strength=shorten
+	var signed_distance:=_runner_distance+travelled*(-1. if backwards else 1.)
+	runner.call("stride",signed_distance,_runner_last_strength)
+	var flight:=sin(PI*fposmod(signed_distance,1.))
+	var soft:=1.+.13*flight*(1.-smoothstep(.8,1.,progress))
+	trail_shadow.scale=Vector3(soft,1.,soft)
+	var contact:=floori(absf(signed_distance)+.12)
+	if not backwards and contact!=_foot_contact and travelled>.13:
+		_foot_contact=contact
+		_emit_shoe_speck(contact)
+
+func _finish_runner_travel(distance: float, backwards: bool) -> void:
+	_runner_running=false
+	_runner_distance+=distance*(-1. if backwards else 1.)
+	if not is_instance_valid(runner): return
+	if reduced:
+		runner.call("idle",0.,true)
+		return
+	var from_strength:=_runner_last_strength
+	_runner_anim=create_tween()
+	_runner_anim.tween_method(func(t: float):
+		if is_instance_valid(runner):
+			runner.call("stride",_runner_distance,lerpf(from_strength,0.,t))
+			trail_shadow.scale=Vector3.ONE*(1.-.08*sin(t*PI)),
+		0.,1.,.10).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_runner_anim.tween_callback(func(): trail_shadow.scale=Vector3.ONE)
+
+func _emit_shoe_speck(contact: int) -> void:
+	if reduced or not is_visible_in_tree(): return
+	if _speck_meshes.is_empty():
+		_speck_material=_mat("#"+pigment.to_html(false),.19)
+		var tiny:=SphereMesh.new()
+		tiny.radius=.053
+		tiny.height=.05
+		tiny.radial_segments=8
+		tiny.rings=4
+		for i in range(SPECK_COUNT):
+			var item:=_object(tiny,_speck_material,Vector3.ZERO)
+			item.hide()
+			_speck_meshes.append(item)
+			_speck_timers.append(0.)
+	_speck_material.albedo_color=pigment
+	var node:=_speck_meshes[_speck_next]
+	var side:=Vector2(-_runner_facing.y,_runner_facing.x)*(.13 if contact%2==0 else -.13)
+	var behind:=side-_runner_facing*.11
+	node.position=Vector3(runner.position.x+behind.x,SHADOW_Y+.022,runner.position.z+behind.y)
+	node.scale=Vector3(1.2,.47,.91)
+	node.show()
+	_speck_timers[_speck_next]=SPECK_TIME
+	_speck_next=(_speck_next+1)%SPECK_COUNT
+
+func clear_character_particles() -> void:
+	for i in range(_speck_meshes.size()):
+		if is_instance_valid(_speck_meshes[i]): _speck_meshes[i].hide()
+		_speck_timers[i]=0.
+
+func character_victory() -> void:
+	if not is_instance_valid(runner): return
+	_cancel_runner_animation()
+	clear_character_particles()
+	runner.call("face",Vector2.DOWN,true)
+	if reduced:
+		runner.call("celebrate",.54,true)
+		return
+	_runner_anim=create_tween()
+	_runner_anim.tween_method(func(t: float):
+		if is_instance_valid(runner): runner.call("celebrate",t,false),0.,1.,.72)
 
 func _has_coat(coat: Variant, index: int) -> bool:
 	if coat is int:
 		return index < 64 and (coat & (1 << index)) != 0
-	if coat is Vector3i:
+	if coat is Vector3i or coat is Vector4i:
 		@warning_ignore("integer_division")
 		var lane:=index/30
-		return lane<3 and (coat[lane] & (1 << (index%30))) != 0
+		return lane<(4 if coat is Vector4i else 3) and (coat[lane] & (1 << (index%30))) != 0
 	if coat is Array or coat is PackedByteArray or coat is PackedInt32Array or coat is PackedInt64Array:
 		return index < coat.size() and bool(coat[index])
 	return false
@@ -242,6 +418,7 @@ func point(c: Array, height: float) -> Vector3:
 func place(c: Array) -> void:
 	ball.position = point(c,BALL_Y)
 	trail_shadow.position = point(c,SHADOW_Y)
+	_sync_runner_position()
 
 func paint(i: int, on: bool, animate := true) -> void:
 	if paint_tweens.has(i): paint_tweens[i].kill()
@@ -271,6 +448,7 @@ func _travel_fraction(time: float) -> float:
 func _roll_pose(from: Vector3, target: Vector3, orientation: Quaternion, distance: float, axis: Vector3, t: float) -> void:
 	ball.position=from.lerp(target,t)
 	trail_shadow.position=Vector3(ball.position.x,SHADOW_Y,ball.position.z)
+	_sync_runner_position()
 	if distance>0.00001:
 		ball.quaternion=(Quaternion(axis,distance/BALL_RADIUS*t)*orientation).normalized()
 
@@ -287,16 +465,19 @@ func _lay_travel_paint(travel: float) -> void:
 
 func roll_path(cells: Array, on_cross: Callable, final_slow := false) -> void:
 	if cells.is_empty(): return
-	if reduced:
-		for i in range(cells.size()): on_cross.call(i)
-		place(cells[-1])
-		return
-	_rolling_paint.clear()
 	var from := ball.position
 	var target := point(cells[-1],BALL_Y)
 	var shift := target-from
 	shift.y=0.
 	var distance:=shift.length()
+	var seconds:=minf(.48,.10+.055*cells.size())+(.10 if final_slow else 0.)
+	_begin_runner_travel(shift,false,seconds)
+	if reduced:
+		for i in range(cells.size()): on_cross.call(i)
+		place(cells[-1])
+		_finish_runner_travel(distance,false)
+		return
+	_rolling_paint.clear()
 	var axis:=Vector3.UP.cross(shift.normalized())
 	var orient:=ball.quaternion
 	var step := [-1]
@@ -304,14 +485,16 @@ func roll_path(cells: Array, on_cross: Callable, final_slow := false) -> void:
 	slide.tween_method(func(time: float):
 		var t:=_travel_fraction(time)
 		_roll_pose(from,target,orient,distance,axis,t)
+		_stride_runner(distance,distance*t,false)
 		var cells_travelled:=t*float(cells.size())
 		var hit:=mini(cells.size()-1,floori(cells_travelled-CROSS_AT))
 		while step[0]<hit:
 			step[0]+=1
 			_crossed(step[0],on_cross)
 		_lay_travel_paint(cells_travelled),
-		0.0,1.0,minf(0.48,0.10+0.055*cells.size())+(0.10 if final_slow else 0.0))
+		0.0,1.0,seconds)
 	await slide.finished
+	_finish_runner_travel(distance,false)
 	while step[0]<cells.size()-1:
 		step[0]+=1
 		_crossed(step[0],on_cross)
@@ -327,19 +510,24 @@ func roll_path(cells: Array, on_cross: Callable, final_slow := false) -> void:
 func roll(c: Array, seconds: float) -> void:
 	var dest := point(c,BALL_Y)
 	var from := ball.position
-	if reduced:
-		place(c)
-		return
 	var shift:=dest-from
 	shift.y=0.
 	var distance:=shift.length()
+	_begin_runner_travel(shift,true,seconds)
+	if reduced:
+		place(c)
+		_finish_runner_travel(distance,true)
+		return
 	var axis:=Vector3.UP.cross(shift.normalized())
 	var orientation:=ball.quaternion
 	var tween:=create_tween()
 	tween.tween_method(func(time: float):
-		_roll_pose(from,dest,orientation,distance,axis,_travel_fraction(time)),
+		var t:=_travel_fraction(time)
+		_roll_pose(from,dest,orientation,distance,axis,t)
+		_stride_runner(distance,distance*t,true),
 		0.0,1.0,seconds)
 	await tween.finished
+	_finish_runner_travel(distance,true)
 
 # Follow the actual point of contact, not a separate tile timer, while travelling.
 # At rest the remaining wet margin on the final tile settles into the surface.
@@ -429,9 +617,12 @@ func _ripple_tile(t: float, i: int, resting: int) -> void:
 	if i==resting:
 		ball.position.y=BALL_Y+height
 		trail_shadow.position.y=SHADOW_Y+height
+		_sync_runner_position()
 
 func retract() -> void:
 	if reduced: return
+	_cancel_runner_animation()
+	clear_character_particles()
 	var tw:=create_tween().set_parallel()
 	for i in range(coords.size()):
 		var wait:=float(i)/maxf(1.0,coords.size()-1.0)*.105
@@ -440,6 +631,9 @@ func retract() -> void:
 		tw.tween_property(node,"scale",Vector3.ONE*.08,.135).set_delay(wait)
 	tw.tween_property(ball,"scale",Vector3.ONE*.05,.18)
 	tw.tween_property(ball,"position:y",-1.0,.23).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	if is_instance_valid(runner):
+		tw.tween_property(runner,"scale",Vector3.ONE*.05,.18)
+		tw.tween_property(runner,"position:y",-1.0-BALL_RADIUS,.23).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tw.tween_property(trail_shadow,"scale",Vector3.ONE*.01,.18)
 	tw.tween_property(shadow,"scale",shadow.scale*.05,.23)
 	await tw.finished
@@ -455,21 +649,26 @@ func assemble(start: int, landed: Callable) -> void:
 		tw.tween_property(node,"position:y",0.,.165).set_delay(wait).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 		tw.tween_property(node,"scale",Vector3.ONE,.165).set_delay(wait).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	ball.position.y=BALL_Y+1.25
+	_sync_runner_position()
 	trail_shadow.visible=false
 	mats[start].set_shader_parameter("filled",0.0)
 	var drop:=create_tween()
 	assembly_drop=drop
 	drop.tween_interval(.125)
-	drop.tween_property(ball,"position:y",BALL_Y,.102).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	drop.tween_method(_drop_actor,ball.position.y,BALL_Y,.102).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	drop.tween_callback(func():
 		trail_shadow.visible=true
 		wet_paint(start,Vector2.DOWN,false)
 		landed.call())
-	drop.tween_property(ball,"position:y",BALL_Y+.16,.048).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	drop.tween_property(ball,"position:y",BALL_Y,.063).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	drop.tween_method(_drop_actor,BALL_Y,BALL_Y+.16,.048).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	drop.tween_method(_drop_actor,BALL_Y+.16,BALL_Y,.063).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	await drop.finished
 	assembly_drop=null
 	assembly_tween=null
+
+func _drop_actor(y: float) -> void:
+	ball.position.y=y
+	_sync_runner_position()
 
 func finish_assembly(start: int) -> void:
 	if not assembly_drop or not assembly_drop.is_valid(): return
@@ -480,7 +679,7 @@ func finish_assembly(start: int) -> void:
 	for node in plinth_nodes:
 		node.position.y=0.
 		node.scale=Vector3.ONE
-	ball.position.y=BALL_Y
+	_drop_actor(BALL_Y)
 	trail_shadow.visible=true
 	mats[start].set_shader_parameter("filled",1.)
 

@@ -43,6 +43,6 @@ void fragment(){
  ROUGHNESS=mix(.38,.19,coat)-.065*ripple-.04*glaze;
  SPECULAR=.58+.25*ripple;
  EMISSION=mix(vec3(.004,.006,.014),vec3(.038,.002,.008),coat)
-  + ripple*(vec3(.33,.12,.015)*seam+vec3(.067,.025,.005))
+  + ripple*(mix(vec3(.33,.12,.015),pigment*.42,.55)*seam + pigment*.10)
   + crest*(pigment*.57+vec3(.11,.096,.108))*top;
 }
