@@ -1,0 +1,30 @@
+COLOR ROLL 3D / DESIGNER SOLUTION KEY
+
+Legal shortest routes verified with breadth-first search over position and paint.
+Routes are not used to select a player's Hint.
+
+Level   Tiles   Swipes   Route
+01      14        5       RDLD R
+02      17        6       URDL DR
+03      22        7       LURD LRU
+04      22        9       DRUL ULDR D
+05      23       10       RLDR ULDR DL
+06      23       11       RULU LDUR DLD
+07      27       11       LDUR DLUD RUD
+08      29       12       DURD LRUD LURU
+09      29       13       DRLU RULU RDRD L
+10      32       14       DULD RULR DRLD LU
+11      33       15       URDR DLUR LDRL URU
+12      34       16       UDLU LURU RDLD LRUL
+13      19        8       URDL LRDR
+14      19       10       URDU LDRD LD
+15      28       12       LDUL UDRU LULD
+16      31       14       RDRU LRDL URUR DR
+17      36       15       LURU DRUL DRUD RDL
+18      35       18       LDLR ULDR LLRD LURU RD
+19      43       18       LRUR ULUR DLLR DLDU RD
+20      40       18       ULUL DRRL DLDR URDL UR
+21      40       18       DLLD URUR DRDL DRLU RU
+22      41       21       LRDR DLLR DLRR UDLD LULU R
+23      40       22       RUDL URUR UDRU DLUL URUR DL
+24      43       24       ULDL DLDR DLUD RULL RURU RULU

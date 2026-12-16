@@ -1,0 +1,13 @@
+.godot/
+*.tmp
+*.keystore
+*.jks
+*.p12
+.env
+.env.*
+android/build/
+export/
+build/
+dist/
+
+*.import

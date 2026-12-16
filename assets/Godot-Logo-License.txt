@@ -1,0 +1,5 @@
+Godot Engine Logo — Copyright (c) 2017 Andrea Calabró.
+Creative Commons Attribution 4.0 International (CC BY 4.0).
+https://creativecommons.org/licenses/by/4.0/
+Unchanged asset: https://godotengine.org/assets/press/logo_large_color_dark.svg
+Usage guidelines: https://godotengine.org/press/
