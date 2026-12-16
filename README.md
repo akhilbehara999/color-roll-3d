@@ -34,7 +34,7 @@ There are **24 handcrafted puzzles** in four chapters: Learn the Roll, Read the 
 ## Install on Android
 
 1. Download **Color-Roll-3D-1.0.0-arm64.apk** from [Releases](https://github.com/akhilbehara999/color-roll-3d/releases).
-2. Open the file on an Android device that supports **arm64-v8a**. If Android asks, allow installation from the app you used to open the APK.
+2. Open the file on a device running **Android 7.0 or later** with **arm64-v8a** and OpenGL ES 3. If Android asks, allow installation from the app you used to open the APK.
 3. Launch **Color Roll 3D** and swipe to play. The game works offline and saves progress on your device.
 
 This is a sideloadable Android package, not a Google Play listing. It is not for 32-bit ARM or x86 devices. The release contains a SHA-256 checksum for verifying the download.
