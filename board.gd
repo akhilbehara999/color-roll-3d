@@ -19,10 +19,22 @@ var paint_tweens := {}
 var ripple_tween: Tween
 var wall_neighbors := {}
 var wall_count := 0
+var pigment := Color("#f42b59")
+var rainbow_pigment := false
+var assembly_tween: Tween
+var assembly_drop: Tween
+var _rolling_paint := {}
+var _crossing_offset := -1
 
 const TILE_Y := 0.095
+const BALL_RADIUS := 0.425
 const BALL_Y := 0.643
 const SHADOW_Y := 0.218
+const RASPBERRY := Color("#f42b59")
+const ACCEL_FRACTION := 0.16
+const BRAKE_FRACTION := 0.34
+# A one-unit tile is entered at .5. Paint starts a fraction behind the touching pearl.
+const CROSS_AT := 0.58
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -42,13 +54,20 @@ func _fit() -> void:
 	if is_instance_valid(sv):
 		sv.size = Vector2i(maxi(2,roundi(size.x*1.4)),maxi(2,roundi(size.y*1.4)))
 
-func build(cells: Array, pads: Array, active: int, coat: int, contrast: bool, mode := "game", walls: Array = []) -> void:
+func build(cells: Array, pads: Array, active: int, coat: Variant, contrast: bool, mode := "game", walls: Array = [], paint_color: Color = RASPBERRY, rainbow := false) -> void:
 	if is_instance_valid(space): space.free()
 	meshes.clear()
 	mats.clear()
 	tile_nodes.clear()
 	plinth_nodes.clear()
 	coords = cells
+	pigment=paint_color
+	rainbow_pigment=rainbow
+	_rolling_paint.clear()
+	_crossing_offset=-1
+	for paint_tween in paint_tweens.values():
+		if paint_tween.is_valid(): paint_tween.kill()
+	paint_tweens.clear()
 	wall_neighbors.clear()
 	wall_count=walls.size()
 	for w in walls:
@@ -82,6 +101,10 @@ func build(cells: Array, pads: Array, active: int, coat: int, contrast: bool, mo
 	var edges := _mat("#ffe8ca",0.24)
 	var ring_outer := _mat("#35d3db",0.21)
 	var ring_inner := _mat("#ffedd5",0.25)
+	var ring_keyline := _mat("#16495f",0.25)
+	var circle_keyline := TorusMesh.new()
+	circle_keyline.inner_radius=0.23;circle_keyline.outer_radius=0.318
+	circle_keyline.rings=32;circle_keyline.ring_segments=10
 	var circle_a := TorusMesh.new()
 	circle_a.inner_radius=0.248;circle_a.outer_radius=0.303
 	circle_a.rings=32;circle_a.ring_segments=10
@@ -107,7 +130,9 @@ func build(cells: Array, pads: Array, active: int, coat: int, contrast: bool, mo
 		foundation.reparent(plinth,false)
 		var tile := ShaderMaterial.new()
 		tile.shader = TILE_SHADER
-		tile.set_shader_parameter("filled",1.0 if (coat & (1 << step)) else 0.0)
+		tile.set_shader_parameter("filled",1.0 if _has_coat(coat,step) else 0.0)
+		tile.set_shader_parameter("paint_tint",_paint_tint())
+		tile.set_shader_parameter("rainbow_mode",rainbow_pigment)
 		tile.set_shader_parameter("contrast_mode",contrast)
 		var tile_node:=Node3D.new()
 		plinth.add_child(tile_node)
@@ -118,6 +143,10 @@ func build(cells: Array, pads: Array, active: int, coat: int, contrast: bool, mo
 		mats.append(tile)
 		meshes.append(mesh)
 		if pads.has(step):
+			# A narrow navy keyline keeps the stop mark distinct on Ocean, Mint and Ice.
+			var keyline:=_object(circle_keyline,ring_keyline,Vector3(0,.119,0))
+			keyline.scale.y=.40
+			keyline.reparent(tile_node,false)
 			var turquoise:=_object(circle_a,ring_outer,Vector3(0,.122,0))
 			turquoise.scale.y=.50
 			turquoise.reparent(tile_node,false)
@@ -142,12 +171,13 @@ func build(cells: Array, pads: Array, active: int, coat: int, contrast: bool, mo
 		var barrier:=_object(_round_box(dims,.063),edges,at)
 		barrier.reparent(plinth_nodes[a],false)
 	var sphere := SphereMesh.new()
-	sphere.radius = 0.425
-	sphere.height = 0.850
+	sphere.radius = BALL_RADIUS
+	sphere.height = BALL_RADIUS*2
 	sphere.radial_segments = 48
 	sphere.rings = 24
 	var pearl := ShaderMaterial.new()
 	pearl.shader = PEARL_SHADER
+	pearl.set_shader_parameter("pigment_reflection",_paint_tint())
 	var contact := PlaneMesh.new()
 	contact.size = Vector2(1.3,1.3)
 	var contact_mat := ShaderMaterial.new()
@@ -180,6 +210,32 @@ func build(cells: Array, pads: Array, active: int, coat: int, contrast: bool, mo
 	space.add_child(camera)
 	camera.look_at(Vector3(0,0.02,0),Vector3.UP)
 
+func _has_coat(coat: Variant, index: int) -> bool:
+	if coat is int:
+		return index < 64 and (coat & (1 << index)) != 0
+	if coat is Vector3i:
+		@warning_ignore("integer_division")
+		var lane:=index/30
+		return lane<3 and (coat[lane] & (1 << (index%30))) != 0
+	if coat is Array or coat is PackedByteArray or coat is PackedInt32Array or coat is PackedInt64Array:
+		return index < coat.size() and bool(coat[index])
+	return false
+
+func _paint_tint() -> Vector3:
+	if pigment.is_equal_approx(RASPBERRY):
+		return Vector3(.74,.017,.091)
+	return Vector3(pigment.r,pigment.g,pigment.b) * Vector3(.84,.84,.88)
+
+func set_paint_color(srgb: Color, rainbow := false) -> void:
+	pigment=srgb
+	rainbow_pigment=rainbow
+	var tint:=_paint_tint()
+	for material in mats:
+		material.set_shader_parameter("paint_tint",tint)
+		material.set_shader_parameter("rainbow_mode",rainbow)
+	if is_instance_valid(ball):
+		ball.material_override.set_shader_parameter("pigment_reflection",tint)
+
 func point(c: Array, height: float) -> Vector3:
 	return Vector3(float(c[0])-origin.x,height,float(c[1])-origin.y)
 
@@ -201,32 +257,72 @@ func paint(i: int, on: bool, animate := true) -> void:
 	paint_tweens[i]=tw
 	tw.tween_method(func(v: float): mat.set_shader_parameter("filled",v),f,target,0.17).set_trans(Tween.TRANS_SINE)
 
+# Integrate a short acceleration ramp, a cruise, and a longer braking ramp.
+# Translation, paint contact and orientation all use the very same distance.
+func _travel_fraction(time: float) -> float:
+	var t:=clampf(time,0.,1.)
+	var brake_at:=1.-BRAKE_FRACTION
+	var area:=1.-(ACCEL_FRACTION+BRAKE_FRACTION)*.5
+	if t<ACCEL_FRACTION: return t*t/(2.*ACCEL_FRACTION*area)
+	if t<=brake_at: return (t-ACCEL_FRACTION*.5)/area
+	var remaining:=1.-t
+	return 1.-remaining*remaining/(2.*BRAKE_FRACTION*area)
+
+func _roll_pose(from: Vector3, target: Vector3, orientation: Quaternion, distance: float, axis: Vector3, t: float) -> void:
+	ball.position=from.lerp(target,t)
+	trail_shadow.position=Vector3(ball.position.x,SHADOW_Y,ball.position.z)
+	if distance>0.00001:
+		ball.quaternion=(Quaternion(axis,distance/BALL_RADIUS*t)*orientation).normalized()
+
+func _crossed(index: int, callback: Callable) -> void:
+	_crossing_offset=index
+	callback.call(index)
+	_crossing_offset=-1
+
+func _lay_travel_paint(travel: float) -> void:
+	for i in _rolling_paint:
+		var offset: float=float(_rolling_paint[i][0])
+		var deposited:=clampf(travel-offset-CROSS_AT,0.,1.)
+		mats[i].set_shader_parameter("filled",deposited)
+
 func roll_path(cells: Array, on_cross: Callable, final_slow := false) -> void:
 	if cells.is_empty(): return
 	if reduced:
 		for i in range(cells.size()): on_cross.call(i)
 		place(cells[-1])
 		return
+	_rolling_paint.clear()
 	var from := ball.position
 	var target := point(cells[-1],BALL_Y)
 	var shift := target-from
-	var axis := Vector3.UP.cross(shift.normalized())
-	var orient := ball.quaternion
+	shift.y=0.
+	var distance:=shift.length()
+	var axis:=Vector3.UP.cross(shift.normalized())
+	var orient:=ball.quaternion
 	var step := [-1]
 	var slide := create_tween()
-	slide.tween_method(func(t: float):
-		ball.position = from.lerp(target,t)
-		trail_shadow.position = Vector3(ball.position.x,SHADOW_Y,ball.position.z)
-		ball.quaternion = Quaternion(axis,shift.length()/0.425*t)*orient
-		var hit := mini(cells.size()-1,int(floor(t*cells.size()+0.35))-1)
+	slide.tween_method(func(time: float):
+		var t:=_travel_fraction(time)
+		_roll_pose(from,target,orient,distance,axis,t)
+		var cells_travelled:=t*float(cells.size())
+		var hit:=mini(cells.size()-1,floori(cells_travelled-CROSS_AT))
 		while step[0]<hit:
 			step[0]+=1
-			on_cross.call(step[0]),
-		0.0,1.0,minf(0.48,0.10+0.055*cells.size())+(0.10 if final_slow else 0.0)).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			_crossed(step[0],on_cross)
+		_lay_travel_paint(cells_travelled),
+		0.0,1.0,minf(0.48,0.10+0.055*cells.size())+(0.10 if final_slow else 0.0))
 	await slide.finished
 	while step[0]<cells.size()-1:
 		step[0]+=1
-		on_cross.call(step[0])
+		_crossed(step[0],on_cross)
+	for i in _rolling_paint:
+		var final_tile: bool=_rolling_paint[i][1]
+		var mat:=mats[i]
+		var filled:=float(mat.get_shader_parameter("filled"))
+		var direction: Vector2=mat.get_shader_parameter("paint_dir")
+		if final_tile: _droplets(i,direction)
+		_finish_wet_paint(i,filled,final_tile)
+	_rolling_paint.clear()
 
 func roll(c: Array, seconds: float) -> void:
 	var dest := point(c,BALL_Y)
@@ -234,41 +330,58 @@ func roll(c: Array, seconds: float) -> void:
 	if reduced:
 		place(c)
 		return
-	var shift := dest-from
-	var axis := Vector3.UP.cross(shift.normalized())
-	var orientation := ball.quaternion
-	var tween := create_tween()
-	tween.tween_method(func(t: float):
-		ball.position = from.lerp(dest,t)
-		trail_shadow.position = Vector3(ball.position.x,SHADOW_Y,ball.position.z)
-		ball.quaternion = Quaternion(axis,shift.length()/0.425*t)*orientation,
-		0.0,1.0,seconds).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	var shift:=dest-from
+	shift.y=0.
+	var distance:=shift.length()
+	var axis:=Vector3.UP.cross(shift.normalized())
+	var orientation:=ball.quaternion
+	var tween:=create_tween()
+	tween.tween_method(func(time: float):
+		_roll_pose(from,dest,orientation,distance,axis,_travel_fraction(time)),
+		0.0,1.0,seconds)
 	await tween.finished
 
-# The original tile meshes move and light up; there is no screenshot overlay.
+# Follow the actual point of contact, not a separate tile timer, while travelling.
+# At rest the remaining wet margin on the final tile settles into the surface.
 func wet_paint(i: int, direction: Vector2, final_tile: bool) -> void:
 	if reduced:
 		paint(i,true,false)
 		return
-	var mat := mats[i]
+	var mat:=mats[i]
 	if paint_tweens.has(i): paint_tweens[i].kill()
-	var tw:=create_tween()
-	paint_tweens[i]=tw
 	mat.set_shader_parameter("wet",true)
 	mat.set_shader_parameter("paint_dir",direction)
+	mat.set_shader_parameter("filled",0.)
+	if _crossing_offset>=0:
+		_rolling_paint[i]=[_crossing_offset,final_tile]
+	else:
+		_finish_wet_paint(i,0.,final_tile)
+		if final_tile: _droplets(i,direction)
+
+func _finish_wet_paint(i: int, from: float, final_tile: bool) -> void:
+	var mat:=mats[i]
+	if from>=.9999:
+		mat.set_shader_parameter("filled",1.)
+		mat.set_shader_parameter("wet",false)
+		return
+	var tw:=create_tween()
+	paint_tweens[i]=tw
 	tw.tween_method(func(v: float): mat.set_shader_parameter("filled",v),
-		0.0,1.0,0.26 if final_tile else 0.12).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	if final_tile: _droplets(i,direction)
+		from,1.0,0.22 if final_tile else 0.095).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tw.tween_callback(func(): mat.set_shader_parameter("wet",false))
 
 func _droplets(i: int, direction: Vector2) -> void:
 	var bead:=SphereMesh.new()
 	bead.radius=.065;bead.height=.13;bead.radial_segments=12;bead.rings=8
-	var mat:=_mat("#f42b59",.17)
+	var mat:=_mat("#"+pigment.to_html(false),.17)
 	var center:=point(coords[i],.27)
 	for k in range(4):
 		var side:=Vector2(-direction.y,direction.x)
 		var vector: Vector2=-direction*(.32+.10*k)+side*(k-1.5)*.25
-		var node:=_object(bead,mat,center)
+		var bead_mat:=mat
+		if rainbow_pigment:
+			bead_mat=_mat(["#f42b59","#ff8c3c","#25cc9e","#5a86ff"][k],.17)
+		var node:=_object(bead,bead_mat,center)
 		create_tween().tween_method(func(t: float):
 			var raise:=.59*sin(PI*t/.65) if t<.65 else .145*sin(PI*(t-.65)/.35)
 			node.position=center+Vector3(vector.x*t,raise,vector.y*t)
@@ -334,6 +447,7 @@ func retract() -> void:
 func assemble(start: int, landed: Callable) -> void:
 	if reduced: return
 	var tw:=create_tween().set_parallel()
+	assembly_tween=tw
 	for i in range(coords.size()):
 		var wait:=.09*float(i)/maxf(1.0,coords.size()-1.0)
 		var node:=plinth_nodes[i]
@@ -344,6 +458,7 @@ func assemble(start: int, landed: Callable) -> void:
 	trail_shadow.visible=false
 	mats[start].set_shader_parameter("filled",0.0)
 	var drop:=create_tween()
+	assembly_drop=drop
 	drop.tween_interval(.125)
 	drop.tween_property(ball,"position:y",BALL_Y,.102).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	drop.tween_callback(func():
@@ -353,6 +468,21 @@ func assemble(start: int, landed: Callable) -> void:
 	drop.tween_property(ball,"position:y",BALL_Y+.16,.048).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	drop.tween_property(ball,"position:y",BALL_Y,.063).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	await drop.finished
+	assembly_drop=null
+	assembly_tween=null
+
+func finish_assembly(start: int) -> void:
+	if not assembly_drop or not assembly_drop.is_valid(): return
+	assembly_drop.kill()
+	if assembly_tween and assembly_tween.is_valid(): assembly_tween.kill()
+	assembly_drop=null
+	assembly_tween=null
+	for node in plinth_nodes:
+		node.position.y=0.
+		node.scale=Vector3.ONE
+	ball.position.y=BALL_Y
+	trail_shadow.visible=true
+	mats[start].set_shader_parameter("filled",1.)
 
 func _sun(degrees: Vector3,c: Color,energy: float) -> void:
 	var sun := DirectionalLight3D.new()

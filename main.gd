@@ -1,4 +1,8 @@
 extends Control
+const HomeMotion = preload("res://home_motion.gd")
+const ChapterIntro = preload("res://chapter_intro.gd")
+const Puzzle = preload("res://puzzle.gd")
+const SaveWallet = preload("res://save_wallet.gd")
 const BoardView = preload("res://board.gd")
 const Studio = preload("res://intro.gd")
 const GODOT_LOGO = preload("res://assets/godot-engine.svg")
@@ -18,13 +22,27 @@ const HONEY := Color("#ffc93a")
 const CREAM := Color("#fff0dd")
 const FILE := "user://color-roll-save.json"
 const DIRS := [Vector2i.UP,Vector2i.RIGHT,Vector2i.DOWN,Vector2i.LEFT]
-const CHAPTERS := ["Learn the roll","Read the board","Change the route","Master the route"]
+const CHAPTERS := [
+	"Learn the Roll","Read the Board","Change the Route","Master the Route",
+	"Long Crossings","Upper Paths","Bridgework","Hidden Turns","Deep Water",
+	"High Ground","Winding Paths","Tall Towers","Many Ways Home","Castle Gates",
+	"Inner Circles","The Final Climb","The Last Four"
+]
+const PAINT := {
+	"raspberry":["Raspberry","#f32654",0], "ocean":["Ocean","#0089f5",600],
+	"mint":["Mint","#08ce91",300], "mango":["Mango","#ff9818",400],
+	"violet":["Violet","#8838f5",700], "ice":["Ice","#38d5ff",1000],
+	"rainbow":["Rainbow","#a254fb",1500]
+}
+const HINT_PRICE := 500
 const ICONS := {
 	"music":"<path d='M9 17V5l12-2v12M9 8l12-2'/><ellipse cx='6' cy='17.5' rx='3' ry='2.5' fill='currentColor'/><ellipse cx='18' cy='15.5' rx='3' ry='2.5' fill='currentColor'/>",
 	"back":"<path d='m15 4-8 8 8 8'/>",
 	"pause":"<path d='M8 4v16m8-16v16'/>",
 	"play":"<path fill='currentColor' stroke-width='1' d='M6.5 3.5 20 12 6.5 20.5z'/>",
 	"undo":"<path d='M9 5 3 10l6 4M3 10h11a6 6 0 0 1 0 12h-3'/>",
+	"bag":"<path d='M8 8V6a4 4 0 0 1 8 0v2'/><path d='M5 9h14l2 12H3z' fill='currentColor'/><path d='M8 11h.1m7.9 0h.1' stroke='#fff2df'/>",
+	"coin":"<circle cx='12' cy='12' r='9' fill='#ffd646' stroke='#efa616'/><path d='m12 5 2 4 5 .6-3.5 3.4.8 5.1-4.3-2.2-4.3 2.2.8-5.1L5 9.6l5-.6z' fill='#fff08f' stroke='#ed9e14' stroke-width='1.2'/>",
 	"hint":"<path d='M9 19h6m-5 3h4m-6-6c0-2-3-3-3-7a7 7 0 0 1 14 0c0 4-3 5-3 7'/>",
 	"grid":"<path fill='currentColor' stroke-width='1' d='M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'/>",
 	"gear":"<path d='m10 2-1 3-3 1-3-1-2 4 3 2v2l-3 2 2 4 3-1 3 1 1 3h4l1-3 3-1 3 1 2-4-3-2v-2l3-2-2-4-3 1-3-1-1-3z'/><circle cx='12' cy='12' r='3'/>",
@@ -52,7 +70,16 @@ var busy := false
 var finger := -1
 var down_at := Vector2.ZERO
 var transitions: Array = []
-var maps := {}
+var wallet := SaveWallet.new()
+var chapter_cover: Control
+var chapter_snapshot: TextureRect
+var intro_target := -1
+var motion_qa := ""
+var qa_completed := false
+var level_list_scroll := -1
+var hint_key := ""
+var hint_direction := -1
+var hint_worker: Thread
 var audio: AudioStreamPlayer
 var clips := {}
 var generated_icons := {}
@@ -78,6 +105,9 @@ func _ready() -> void:
 	get_tree().auto_accept_quit=false
 	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://levels.json"))
 	levels = parsed if parsed is Array else []
+	if FileAccess.file_exists("res://levels-expansion.json"):
+		var extras: Variant=JSON.parse_string(FileAccess.get_file_as_string("res://levels-expansion.json"))
+		if extras is Array: levels.append_array(extras)
 	for lvl in levels: lvl.pads = lvl.pads.map(func(value): return int(value))
 	var argv := OS.get_cmdline_user_args()
 	if argv.has("--logic"):
@@ -86,8 +116,9 @@ func _ready() -> void:
 		return
 	for arg in argv:
 		if arg.begins_with("--qa="): custom_qa=arg.trim_prefix("--qa=")
+		if arg.begins_with("--motion-qa="): motion_qa=arg.trim_prefix("--motion-qa=")
 	if argv.has("--victory-video") or argv.has("--campaign-video"): custom_qa="movie"
-	if not custom_qa.is_empty(): _load_test_routes()
+	if not custom_qa.is_empty() or not motion_qa.is_empty(): _load_test_routes()
 	load_game()
 	if DisplayServer.get_name() != "headless":
 		audio = AudioStreamPlayer.new()
@@ -108,18 +139,27 @@ func _ready() -> void:
 		soundtrack.volume_db=-19
 		add_child(soundtrack)
 	show_home()
-	if argv.has("--campaign-video"): call_deferred("_record_campaign_start")
+	if not motion_qa.is_empty(): call_deferred("_motion_capture")
+	elif argv.has("--campaign-video"): call_deferred("_record_campaign_start")
 	elif argv.has("--victory-video"): call_deferred("_victory_record")
 	elif argv.has("--short-screen"): call_deferred("_short_screen_qa")
 	elif not custom_qa.is_empty(): call_deferred("_capture_all")
 	elif DisplayServer.get_name()!="headless": _opening(argv.has("--intro-video"))
 
 func _load_test_routes() -> void:
-	var routes: Variant=JSON.parse_string(FileAccess.get_file_as_string("res://design/solver-routes.json"))
-	for i in range(levels.size()):
-		levels[i]["solution"]=routes[i]
+	var original: Variant=JSON.parse_string(FileAccess.get_file_as_string("res://design/solver-routes.json"))
+	if original is Array:
+		for i in range(mini(levels.size(),original.size())): levels[i]["solution"]=original[i]
+	for arg in OS.get_cmdline_user_args():
+		if not arg.begins_with("--expansion-routes="): continue
+		var extra: Variant=JSON.parse_string(FileAccess.get_file_as_string(arg.trim_prefix("--expansion-routes=")))
+		if extra is Array:
+			for i in range(mini(76,extra.size())):
+				if 24+i<levels.size(): levels[24+i]["solution"]=extra[i+24 if extra.size()==100 else i]
 
 func _opening(recording: bool) -> void:
+	var home_motion:=stage.get_node_or_null("HomeMotion")
+	if home_motion: home_motion.hide()
 	var cover:=ColorRect.new()
 	cover.color=Color.BLACK
 	_fill(0,0,420,960,cover)
@@ -131,8 +171,11 @@ func _opening(recording: bool) -> void:
 	cover.queue_free()
 	if not config.reduced or recording:
 		var intro:=_splash(recording)
-		intro.connect("ended",_sync_music)
+		intro.connect("ended",func():
+			if is_instance_valid(home_motion): home_motion.show()
+			_sync_music())
 	else:
+		if is_instance_valid(home_motion): home_motion.show()
 		_sync_music()
 
 func _sync_music() -> void:
@@ -145,8 +188,13 @@ func _sync_music() -> void:
 
 func _notification(what: int) -> void:
 	if what==NOTIFICATION_WM_CLOSE_REQUEST: _quit_clean.call_deferred()
+	if what==NOTIFICATION_WM_GO_BACK_REQUEST:
+		if is_instance_valid(chapter_cover): chapter_cover.finish()
+		elif screen=="store" and is_instance_valid(layer): _close_sheet()
+		elif screen in ["store","levels","settings"]: show_home()
 
 func _quit_clean() -> void:
+	if hint_worker and hint_worker.is_started(): hint_worker.wait_to_finish()
 	if is_instance_valid(soundtrack):
 		soundtrack.stop()
 		soundtrack.stream=null
@@ -162,12 +210,15 @@ func _splash(recording: bool) -> Control:
 	return intro
 
 func load_game() -> void:
-	if not custom_qa.is_empty() or not FileAccess.file_exists(FILE): return
-	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(FILE))
-	if not data is Dictionary: return
-	for k in ["sound","vibration","reduced","contrast","music","touch_tip_seen"]:
-		if data.get(k) is bool: config[k]=data[k]
-	_restore_campaign(data)
+	var ephemeral:=not custom_qa.is_empty() or not motion_qa.is_empty()
+	var outcome: Error=wallet.load_save(FILE,not ephemeral)
+	if outcome!=OK: push_warning("Could not read the previous save: "+error_string(outcome))
+	config=wallet.data
+	if not custom_qa.is_empty() and motion_qa.is_empty():
+		config["chapter_seen"]={}
+		for chapter in range(CHAPTERS.size()): config.chapter_seen[str(chapter)]=true
+		config.hint_uses=12
+	config["layout_rev"]=CAMPAIGN_REV
 
 func _restore_campaign(data: Dictionary) -> void:
 	if data.get("best") is Dictionary: config.best=data.best.duplicate(true)
@@ -181,11 +232,9 @@ func _restore_campaign(data: Dictionary) -> void:
 		if int(config.run.get("level",-1))>0: config.run={}
 
 func save_game() -> void:
-	if not custom_qa.is_empty(): return
-	var file := FileAccess.open(FILE,FileAccess.WRITE)
-	if file:
-		config["layout_rev"]=CAMPAIGN_REV
-		file.store_string(JSON.stringify(config))
+	config["layout_rev"]=CAMPAIGN_REV
+	var outcome: Error=wallet.save_game()
+	if outcome!=OK: push_warning("Could not save progress: "+error_string(outcome))
 
 func _completed(index: int) -> bool:
 	return config.completed.has(str(index)) or config.best.has(str(index))
@@ -196,7 +245,16 @@ func _played() -> int:
 	return levels.size()-1
 
 func _current() -> int:
-	return clampi(int(config.run.get("level",_played())),0,_played())
+	return _played()
+
+func _all_cleared() -> bool:
+	return not levels.is_empty() and _completed(levels.size()-1) and _played()==levels.size()-1
+
+func _paint_ink() -> Color:
+	return Color(PAINT.get(str(wallet.active_paint()),PAINT.raspberry)[1])
+
+func _chapter_for(index: int) -> int:
+	return floori(float(index)/6.)
 
 func _fill(left: float,top: float,w: float,h: float,target: Control) -> void:
 	target.position = Vector2(left,top)
@@ -372,19 +430,22 @@ func _decor(at: Vector2,r: float,clr: Color,kind := "dot") -> void:
 		tw.tween_property(t,"position:y",at.y-5.0,phase).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 		tw.tween_property(t,"position:y",at.y,phase).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 
-func _board(rect: Rect2,cells: Array,pads: Array,pos: int,mask: int,mode := "game", walls: Array = []) -> void:
+func _board(rect: Rect2,cells: Array,pads: Array,pos: int,mask: Vector3i,mode := "game", walls: Array = []) -> void:
 	board_view=BoardView.new()
 	_fill(rect.position.x,rect.position.y,rect.size.x,rect.size.y,board_view)
 	stage.add_child(board_view)
 	board_view.reduced=config.reduced
 	board_view.build(cells,pads,pos,mask,config.contrast,mode,walls)
+	board_view.set_paint_color(_paint_ink(),wallet.active_paint()=="rainbow")
 
 func show_home() -> void:
 	_art_home()
 
 func _continue() -> void:
-	var index := _current()
-	start_level(index,true)
+	if _all_cleared():
+		show_levels()
+		return
+	start_level(_current(),true)
 
 func _header(title: String) -> void:
 	_icon_button("back","Back",Rect2(19,54,49,49),show_home)
@@ -397,19 +458,86 @@ func show_settings() -> void:
 	_art_settings()
 
 func start_level(index: int,resume: bool = false) -> void:
-	if busy: return
-	last_level=clampi(index,0,levels.size()-1)
+	if busy or is_instance_valid(chapter_cover): return
+	var destination:=clampi(index,0,levels.size()-1)
+	var chapter:=_chapter_for(destination)
+	var show_intro: bool=not _completed(destination) and not config.get("chapter_seen",{}).has(str(chapter))
+	var old_image: ImageTexture
+	if show_intro and DisplayServer.get_name()!="headless" and is_instance_valid(stage):
+		var frame:=get_viewport().get_texture().get_image()
+		if not frame.is_empty(): old_image=ImageTexture.create_from_image(frame)
+	last_level=destination
 	var lvl: Dictionary=levels[last_level]
-	run={"level":last_level,"pos":int(lvl.start),"mask":1<<int(lvl.start),"moves":0,"history":[]}
-	if resume and int(config.run.get("level",-1)) == last_level:
-		var h: Variant = config.run.get("history",[])
+	var resume_id: String=""
+	run={"level":last_level,"pos":int(lvl.start),"mask":Puzzle.initial(int(lvl.start)),"moves":0,"history":[]}
+	if resume and int(config.run.get("level",-1))==last_level:
+		var h: Variant=config.run.get("history",[])
 		var p:=int(config.run.get("pos",-1))
-		var m:=int(config.run.get("mask",0))
-		if p>=0 and p<lvl.cells.size() and m>0 and m<((1<<lvl.cells.size())-1) and h is Array:
-			run={"level":last_level,"pos":p,"mask":m,"moves":int(config.run.get("moves",0)),"history":h}
+		var m:=Puzzle.decode(config.run.get("mask",0))
+		if p>=0 and p<lvl.cells.size() and Puzzle.contains(m,p) and m!=Puzzle.full(lvl.cells.size()) and h is Array:
+			run={"level":last_level,"pos":p,"mask":m,"moves":int(config.run.get("moves",0)),"history":[]}
+			for step in h:
+				if step is Array and step.size()>=3 and int(step[0])>=0 and int(step[0])<lvl.cells.size():
+					run.history.append([int(step[0]),Puzzle.decode(step[1]),int(step[2])])
+			if config.run.get("orientation") is Array: run["orientation"]=config.run.orientation.duplicate()
+			resume_id=str(config.run.get("id",""))
+	run.id=wallet.begin_run(last_level,resume_id)
 	transitions=_transitions(lvl)
+	hint_key=""
 	_store_run()
 	_show_game()
+	if show_intro:
+		_begin_chapter(chapter,old_image)
+
+func _begin_chapter(chapter: int,previous: ImageTexture) -> void:
+	intro_target=last_level
+	stage.modulate.a=1.
+	finger=-1
+	var focus_owner:=get_viewport().gui_get_focus_owner()
+	if focus_owner: focus_owner.release_focus()
+	if previous:
+		chapter_snapshot=_art(previous,Rect2(0,0,420,960))
+		chapter_snapshot.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		var plate:=chapter_snapshot
+		stage.create_tween().tween_property(plate,"modulate:a",0.,.30 if not config.reduced else .10)
+	var cover:=ChapterIntro.new()
+	cover.number=chapter+1
+	cover.title=CHAPTERS[chapter]
+	cover.first=chapter*6+1
+	cover.last=mini(cover.first+5,levels.size())
+	cover.pigment=_paint_ink()
+	cover.reduced=config.reduced
+	_fill(0,0,420,960,cover)
+	chapter_cover=cover
+	cover.cue.connect(_chapter_cue)
+	cover.finished.connect(_finish_chapter.bind(chapter,cover))
+	stage.add_child(cover)
+
+func _chapter_cue(what: String) -> void:
+	_click(what)
+	if what=="next" and is_instance_valid(board_view) and not config.reduced:
+		board_view.assemble(int(run.pos),func():
+			_click("settle")
+			if config.vibration and OS.has_feature("mobile"): Input.vibrate_handheld(12))
+
+func _finish_chapter(chapter: int,cover: Control) -> void:
+	if chapter_cover!=cover or intro_target!=last_level: return
+	if is_instance_valid(board_view): board_view.finish_assembly(int(run.pos))
+	cover.hide()
+	cover.queue_free()
+	if is_instance_valid(chapter_snapshot):
+		chapter_snapshot.hide()
+		chapter_snapshot.queue_free()
+	chapter_cover=null
+	chapter_snapshot=null
+	intro_target=-1
+	finger=-1
+	if not config.get("chapter_seen") is Dictionary: config["chapter_seen"]={}
+	config.chapter_seen[str(chapter)]=true
+	save_game()
+
+func _wait_chapter() -> void:
+	while is_instance_valid(chapter_cover): await get_tree().process_frame
 
 func _show_game() -> void:
 	_new_scene("game")
@@ -421,71 +549,53 @@ func _show_game() -> void:
 	skin.set_shader_parameter("original_label",lvl.label=="MEDIUM" or last_level==20)
 	background.material=skin
 	if last_level not in [6,20]:
-		_label("%02d" % (last_level+1),Rect2(250,87,66,67),55,NAVY,1000)
+		_label("%02d" % (last_level+1),Rect2(240,87,94,67),47 if last_level==99 else 55,NAVY,1000)
 	if lvl.label!="MEDIUM" and last_level!=20:
 		var color:=Color("#a95518")
-		_label(lvl.label,Rect2(139,63,84,28),18,color,1000)
+		_label(lvl.label,Rect2(122,63,111,28),18,color,1000)
 		var bars:=1 if lvl.label=="EASY" else 3
 		for i in range(3):
 			var bar:=_panel(Rect2(236+i*13,70,9,13),color if i<bars else Color("#e5bea1"),3,stage)
 			var badge:=bar.get_theme_stylebox("panel") as StyleBoxFlat
 			badge.shadow_size=0
 			badge.set_border_width_all(0)
-	_board(Rect2(17,161,386,654),lvl.cells,lvl.pads,int(run.pos),int(run.mask),"game",lvl.walls)
+	_board(Rect2(17,161,386,654),lvl.cells,lvl.pads,int(run.pos),run.mask,"game",lvl.walls)
+	var orientation: Variant=run.get("orientation",[])
+	if orientation is Array and orientation.size()==4:
+		var q:=Quaternion(float(orientation[0]),float(orientation[1]),float(orientation[2]),float(orientation[3]))
+		if q.is_finite() and q.length_squared()>.001: board_view.ball.quaternion=q.normalized()
 	_art_button(Rect2(16,68,59,60),"Back to levels",func(): if not busy: show_levels())
 	_art_button(Rect2(345,68,59,60),"Pause",pause_game)
 	undo_btn=_art_button(Rect2(18,830,183,76),"Undo",undo_move)
 	undo_btn.disabled=run.history.is_empty()
-	_art_button(Rect2(217,830,186,76),"Hint",give_hint)
+	var hint_btn:=_art_button(Rect2(217,830,186,76),"Hint",give_hint)
+	hint_btn.name="Hint"
+	_refresh_hint_count()
 	var tip:=""
 	if last_level==0 and int(run.moves)==0:
 		tip=("Swipe to roll" if not config.touch_tip_seen else "") if touch_mode else "Use arrow keys or drag"
 	status=_label(tip,Rect2(15,778,390,38),17,Color("#754e43"),750)
 
 func _store_run() -> void:
-	config.run=run.duplicate(true)
+	if run.is_empty(): return
+	var saved:=run.duplicate(true)
+	saved.mask=Puzzle.encode(run.mask)
+	if screen=="game" and is_instance_valid(board_view) and is_instance_valid(board_view.ball):
+		var q: Quaternion=board_view.ball.quaternion
+		saved.orientation=[q.x,q.y,q.z,q.w]
+	saved.history=[]
+	for entry in run.history:
+		saved.history.append([int(entry[0]),Puzzle.encode(entry[1]),int(entry[2])])
+	config.run=saved
 	save_game()
 
 func _transitions(lvl: Dictionary) -> Array:
-	maps.clear()
-	var route_table := []
-	edge_masks=[]
-	var cells: Array=lvl.cells
-	var gates: Array=lvl.pads
-	var barriers: Dictionary={}
-	for wall in lvl.walls:
-		var a:=int(wall[0])
-		var b:=int(wall[1])
-		barriers[Vector2i(a,b)]=true
-		barriers[Vector2i(b,a)]=true
-	for i in range(cells.size()):
-		var p: Array=cells[i]
-		maps[Vector2i(int(p[0]),int(p[1]))]=i
-	for i in range(cells.size()):
-		var c: Array=cells[i]
-		var tile_routes:= []
-		var row_masks:= []
-		for d in DIRS:
-			var path := []
-			var mask:=0
-			var from:=i
-			var p := Vector2i(int(c[0]),int(c[1]))+Vector2i(d)
-			while maps.has(p):
-				var idx: int=maps[p]
-				if barriers.has(Vector2i(from,idx)): break
-				path.append(idx)
-				mask|=1<<idx
-				from=idx
-				if gates.has(idx): break
-				p+=d
-			tile_routes.append(path)
-			row_masks.append(mask)
-		route_table.append(tile_routes)
-		edge_masks.append(row_masks)
-	return route_table
+	var paths:=Puzzle.transitions(lvl)
+	edge_masks=Puzzle.build_edges(paths)
+	return paths
 
 func move(d: int) -> void:
-	if screen!="game" or is_instance_valid(layer) or advance_busy: return
+	if screen!="game" or is_instance_valid(layer) or is_instance_valid(chapter_cover) or advance_busy: return
 	if busy:
 		queued_direction=d
 		return
@@ -495,7 +605,8 @@ func move(d: int) -> void:
 		_note("That side is blocked.")
 		return
 	busy=true
-	var snapshot: Array = [int(run.pos),int(run.mask),int(run.moves)]
+	var snapshot: Array = [int(run.pos),run.mask,int(run.moves)]
+	hint_key=""
 	run.history.append(snapshot)
 	if run.history.size()>140: run.history.pop_front()
 	run.moves=int(run.moves)+1
@@ -503,18 +614,18 @@ func move(d: int) -> void:
 	status.text=""
 	undo_btn.disabled=true
 	var waypoints := path.map(func(i): return cells[int(i)])
-	var total := (1<<cells.size())-1
-	var finishing_mask:=int(run.mask)
-	for i in path: finishing_mask|=1<<int(i)
+	var total:=Puzzle.full(cells.size())
+	var finishing_mask: Vector3i=run.mask
+	for i in path: finishing_mask=Puzzle.paint(finishing_mask,int(i))
 	var finishing:=finishing_mask==total
 	var final_tile: Array[int]=[-1]
 	await board_view.roll_path(waypoints,func(offset: int):
 		var i := int(path[offset])
 		run.pos=i
-		var mask:=int(run.mask)
-		if not (mask & (1<<i)):
-			run.mask=mask|(1<<i)
-			var is_final: bool=int(run.mask)==total
+		var mask: Vector3i=run.mask
+		if not Puzzle.contains(mask,i):
+			run.mask=Puzzle.paint(mask,i)
+			var is_final: bool=run.mask==total
 			board_view.wet_paint(i,Vector2(DIRS[d]),is_final)
 			if is_final:
 				final_tile[0]=i
@@ -524,8 +635,8 @@ func move(d: int) -> void:
 	busy=false
 	undo_btn.disabled=false
 	if config.vibration and OS.has_feature("mobile"): Input.vibrate_handheld(15)
+	_click("settle")
 	if finishing:
-		_click("settle")
 		queued_direction=-1
 		win(final_tile[0])
 	else:
@@ -535,15 +646,16 @@ func move(d: int) -> void:
 		if pending>=0: move.call_deferred(pending)
 
 func undo_move() -> void:
-	if screen!="game" or busy or is_instance_valid(layer) or run.history.is_empty(): return
+	if screen!="game" or busy or is_instance_valid(layer) or is_instance_valid(chapter_cover) or run.history.is_empty(): return
 	busy=true
 	var snap: Array=run.history.pop_back()
-	var from:=int(run.mask)
-	run.pos=int(snap[0]);run.mask=int(snap[1]);run.moves=int(snap[2])
-	var current:=int(run.mask)
+	var before: Vector3i=run.mask
+	run.pos=int(snap[0]);run.mask=snap[1];run.moves=int(snap[2])
+	var current: Vector3i=run.mask
+	hint_key=""
 	var cells: Array=levels[last_level].cells
 	for i in range(cells.size()):
-		if (from & (1<<i))!=(current & (1<<i)): board_view.paint(i,(current & (1<<i))!=0)
+		if Puzzle.contains(before,i)!=Puzzle.contains(current,i): board_view.paint(i,Puzzle.contains(current,i))
 	await board_view.roll(cells[int(run.pos)],0.21)
 	undo_btn.disabled=run.history.is_empty()
 	busy=false
@@ -551,59 +663,88 @@ func undo_move() -> void:
 	_store_run()
 	_note("Last swipe undone.")
 
+func _hint_id() -> String:
+	return "%d/%d/%s" % [last_level,int(run.pos),str(run.mask)]
+
+func _refresh_hint_count() -> void:
+	var chip:=stage.get_node_or_null("HintCount")
+	if is_instance_valid(chip):
+		chip.hide()
+		chip.queue_free()
+	if wallet.hints()>0:
+		var label:=_label(str(wallet.hints()),Rect2(360,831,39,36),18,Color("#855518"),1000)
+		label.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		label.name="HintCount"
+
 func give_hint() -> void:
-	if screen!="game" or busy or is_instance_valid(layer) or hint_active: return
+	if screen!="game" or busy or is_instance_valid(layer) or is_instance_valid(chapter_cover) or hint_active: return
+	var requested_key:=_hint_id()
+	if requested_key==hint_key:
+		_show_hint_cue(hint_direction)
+		return
+	if wallet.hints()==0 and wallet.balance()<HINT_PRICE:
+		_note("%d more coins needed for a hint." % (HINT_PRICE-wallet.balance()))
+		return
+	if hint_worker and hint_worker.is_started(): return
 	hint_active=true
 	var rev:=scene_revision
-	var pos:=int(run.pos)
-	var mask:=int(run.mask)
 	_note("Looking for a route…")
-	var direction := await _hint_from(pos,mask,levels[last_level].cells.size(),rev)
+	var direction := await _hint_from(int(run.pos),run.mask,levels[last_level].cells.size(),rev)
 	if rev!=scene_revision: return
 	hint_active=false
-	if direction==-3 or busy or screen!="game" or is_instance_valid(layer) or int(run.pos)!=pos or int(run.mask)!=mask: return
+	if direction==-3 or busy or screen!="game" or is_instance_valid(layer) or _hint_id()!=requested_key: return
 	if direction<0:
-		_note("The search is taking too long. Try Undo." if direction==-2 else "No route from here. Try Undo or Restart.")
+		_note("Try Undo before requesting a hint." if direction==-2 else "No route from here. Try Undo or Restart.")
 		return
+	if wallet.hints()>0:
+		_apply_hint(false,direction,requested_key)
+		return
+	_sheet()
+	_label("Buy and use 1 hint?",Rect2(20,630,380,74),31,NAVY,1000,layer)
+	_label("500 coins  •  %s left" % _price(wallet.balance()-HINT_PRICE),Rect2(20,724,380,53),23,NAVY,900,layer)
+	_polished_button("Cancel",Rect2(20,835,146,63),_close_sheet,"cream","",24,layer)
+	_polished_button("Buy & use",Rect2(176,835,222,63),_apply_hint.bind(true,direction,requested_key),"red","",23,layer)
+
+func _apply_hint(buy: bool,direction: int,requested_key: String) -> void:
+	if requested_key!=_hint_id() or screen!="game" or busy or direction<0: return
+	var outcome:=wallet.buy_and_consume_hint() if buy else wallet.consume_hint()
+	if outcome!=OK:
+		_close_sheet()
+		_note("Couldn’t save the hint. Nothing was charged.")
+		return
+	_close_sheet()
+	hint_key=requested_key
+	hint_direction=direction
+	_refresh_hint_count()
+	_show_hint_cue(direction)
+
+func _show_hint_cue(direction: int) -> void:
 	var text_dir: Array[String]=["up","right","down","left"]
 	_note("Try swiping "+text_dir[direction]+".")
 	if not config.reduced:
-		var ids: Array=transitions[pos][direction]
+		var ids: Array=transitions[int(run.pos)][direction]
 		var mesh: MeshInstance3D=board_view.meshes[int(ids[-1])]
 		var blink:=stage.create_tween()
-		blink.tween_property(mesh,"scale",Vector3(.82,1.38,.82),0.14)
-		blink.tween_property(mesh,"scale",Vector3.ONE,0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		blink.tween_property(mesh,"scale",Vector3(.90,1.33,.90),0.14)
+		blink.tween_property(mesh,"scale",Vector3.ONE,0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
-# A state is a paint bitmask plus the resting tile. No designer key is read here.
-func _hint_from(start: int, mask: int, count: int, revision := -1) -> int:
-	var solved: int=(1<<count)-1
-	var queue:=PackedInt64Array([(mask<<6)|start])
-	var path_first:=PackedInt32Array([-1])
-	var seen: Dictionary={queue[0]:true}
-	for idx in range(160000):
-		if idx>=queue.size(): return -1
-		if revision>=0 and idx>0 and idx%1300==0:
-			await get_tree().process_frame
-			if revision!=scene_revision or screen!="game" or busy or int(run.pos)!=start or int(run.mask)!=mask: return -3
-		var p:=int(queue[idx]&63)
-		var old:=queue[idx]>>6
-		if old==solved: return path_first[idx]
-		for d in range(4):
-			var path: Array=transitions[p][d]
-			if path.is_empty(): continue
-			var new_mask:=old|int(edge_masks[p][d])
-			var k:=(new_mask<<6)|int(path[-1])
-			if seen.has(k): continue
-			seen[k]=true
-			queue.append(k)
-			path_first.append(d if path_first[idx]<0 else path_first[idx])
-	return -2
+func _hint_from(start: int,mask: Vector3i,count: int,revision := -1) -> int:
+	hint_worker=Thread.new()
+	var routes:=edge_masks
+	var task:=func(): return Puzzle.solve(routes,start,mask,count)
+	var started:=hint_worker.start(task)
+	if started!=OK: return -2
+	while hint_worker.is_alive():
+		await get_tree().process_frame
+	var answer:=int(hint_worker.wait_to_finish())
+	hint_worker=null
+	return answer if revision<0 or revision==scene_revision else -3
 
 func _note(message: String) -> void:
 	if is_instance_valid(status): status.text=message
 
 func pause_game() -> void:
-	if busy or screen!="game" or is_instance_valid(layer): return
+	if busy or screen!="game" or is_instance_valid(layer) or is_instance_valid(chapter_cover): return
 	finger=-1
 	layer=Control.new()
 	_fill(0,0,420,960,layer);stage.add_child(layer)
@@ -631,11 +772,16 @@ func win(origin_tile: int) -> void:
 	if screen!="game": return
 	var moves:=int(run.moves)
 	var id:=str(last_level)
-	var old:=int(config.best.get(id,99999))
-	config.best[id]=mini(old,moves)
-	config.completed[id]=true
-	config.run={}
-	save_game()
+	var result: Error=wallet.complete_run(str(run.id),last_level,moves,levels.size())
+	if result!=OK:
+		_note("Couldn’t save this win. Tap Retry.")
+		if not stage.has_node("RetryWin"):
+			var retry:=_btn("Retry",Rect2(123,711,174,55),func():
+				if is_instance_valid(stage.get_node_or_null("RetryWin")): stage.get_node("RetryWin").hide()
+				win(origin_tile),"gold","reset",25)
+			retry.name="RetryWin"
+		else: stage.get_node("RetryWin").show()
+		return
 	_art_win(moves,int(config.best[id]))
 	var version:=scene_revision
 	if config.reduced:
@@ -695,6 +841,9 @@ func _next() -> void:
 		show_levels()
 		return
 	var next_index:=last_level+1
+	if _chapter_for(last_level)!=_chapter_for(next_index) and not _completed(next_index) and not config.get("chapter_seen",{}).has(str(_chapter_for(next_index))):
+		start_level(next_index)
+		return
 	if config.reduced:
 		start_level(next_index)
 		return
@@ -711,10 +860,28 @@ func _next() -> void:
 	await board_view.retract()
 	start_level(next_index)
 	stage.modulate.a=1.
+	if is_instance_valid(chapter_cover):
+		advance_busy=false
+		return
 	await board_view.assemble(int(run.pos),func(): _click("settle"))
 	advance_busy=false
 
 func _input(e: InputEvent) -> void:
+	if is_instance_valid(chapter_cover):
+		var tapped: bool = (e is InputEventScreenTouch and e.pressed) or (e is InputEventMouseButton and e.pressed and e.button_index==MOUSE_BUTTON_LEFT)
+		var key: bool = e is InputEventKey and e.pressed and not e.echo and e.keycode in [KEY_SPACE,KEY_ENTER,KEY_KP_ENTER,KEY_ESCAPE]
+		get_viewport().set_input_as_handled()
+		if tapped or key: chapter_cover.finish()
+		return
+	if e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_ESCAPE:
+		if is_instance_valid(layer) and screen=="store":
+			_close_sheet()
+			get_viewport().set_input_as_handled()
+			return
+		if screen in ["store","settings","levels"]:
+			show_home()
+			get_viewport().set_input_as_handled()
+			return
 	if screen=="win" and not advance_busy:
 		if e is InputEventKey and e.pressed and not e.echo:
 			if e.keycode in [KEY_ENTER,KEY_KP_ENTER]: _next();get_viewport().set_input_as_handled()
@@ -822,14 +989,15 @@ func _verify_levels() -> void:
 				for j in range(route.size()-1):
 					if lvl.pads.has(route[j]):
 						push_error("Route crossed a pad on level %d" % (n+1));errors+=1
+		if not lvl.has("solution"): continue
 		var pos:=int(lvl.start)
-		var mask:=1<<pos
+		var mask:=Puzzle.initial(pos)
 		for d in lvl.solution:
 			var path:Array=t[pos][int(d)]
 			if path.is_empty(): errors+=1;break
-			for a in path: mask|=1<<int(a)
+			for a in path: mask=Puzzle.paint(mask,int(a))
 			pos=int(path[-1])
-		if mask!=((1<<lvl.cells.size())-1):
+		if mask!=Puzzle.full(lvl.cells.size()):
 			push_error("Incomplete route for level "+str(n+1));errors+=1
 		print("Level %02d: %2d tiles, reference route %2d swipes" % [n+1,lvl.cells.size(),lvl.solution.size()])
 	var old_settings:=config.duplicate(true)
@@ -868,7 +1036,7 @@ func _capture_all() -> void:
 	await _shot("02-Levels")
 	await _qa_click(Vector2(43,95))
 	if screen!="home": push_error("Levels Back control did not work")
-	await _qa_click(Vector2(303,840))
+	await _qa_click(Vector2(371,53))
 	if screen!="settings": push_error("Home Settings control did not work")
 
 	_sync_music()
@@ -912,10 +1080,10 @@ func _capture_all() -> void:
 	pause_game()
 	await _shot("05-Pause")
 	resume_game()
-	var current:=int(run.mask)
+	var current: Vector3i=run.mask
 	await undo_move()
 	await move(int(sol[4]))
-	if int(run.mask)!=current: push_error("Undo replay mismatch")
+	if run.mask!=current: push_error("Undo replay mismatch")
 	for i in range(5,sol.size()): await move(int(sol[i]))
 	if screen!="win": push_error("Expected victory screen")
 	await get_tree().create_timer(2.22).timeout
@@ -924,7 +1092,7 @@ func _capture_all() -> void:
 	print("QA RUN: ",sol.size()," swipes; victory best=",config.best.get("6",-1))
 	await _qa_click(Vector2(210,850))
 	while advance_busy: await get_tree().process_frame
-	if screen!="game" or last_level!=7 or int(run.mask)!=(1<<int(run.pos)): push_error("Next Level control did not load the next board")
+	if screen!="game" or last_level!=7 or run.mask!=Puzzle.initial(int(run.pos)): push_error("Next Level control did not load the next board")
 	await _victory_controls_qa()
 	await _campaign_qa()
 	config.best={}
@@ -983,49 +1151,219 @@ func _art_button(rect: Rect2, caption: String, cb: Callable, locked := false, pa
 	_fill(rect.position.x,rect.position.y,rect.size.x,rect.size.y,b)
 	return b
 
+func _wallet_badge(rect: Rect2) -> void:
+	_panel(rect,Color("#fff0dd"),24,stage)
+	_art(_icon("coin",Color("#a66116")),Rect2(rect.position+Vector2(9,8),Vector2(35,35)))
+	_label(str(wallet.balance()),Rect2(rect.position+Vector2(46,0),Vector2(rect.size.x-51,rect.size.y)),29,NAVY,1000)
+
 func _art_home() -> void:
 	_new_scene("home")
-	_art(HOME_ART,Rect2(0,0,420,960))
-	_art_button(Rect2(24,670,372,107),"Continue",_continue)
-	_art_button(Rect2(17,803,186,75),"Levels",show_levels)
-	_art_button(Rect2(215,803,186,75),"Settings",func(): back_screen="home";show_settings())
+	var motion:=HomeMotion.new()
+	motion.name="HomeMotion"
+	motion.size=Vector2(420,960)
+	motion.paint=_paint_ink()
+	motion.rainbow=wallet.active_paint()=="rainbow"
+	motion.reduced_motion=config.reduced
+	stage.add_child(motion)
+	_wallet_badge(Rect2(18,28,117,53))
+	_icon_button("gear","Settings",Rect2(347,27,56,55),func(): back_screen="home";show_settings())
+	var play_text:="Levels" if _all_cleared() else ("Play" if config.completed.is_empty() and config.run.is_empty() else "Continue")
+	_polished_button(play_text,Rect2(24,677,372,98),_continue,"red","play",46)
+	_polished_button("Levels",Rect2(19,807,185,74),show_levels,"cream","grid",27)
+	_polished_button("Store",Rect2(216,807,185,74),show_store,"cream","bag",27)
+
+func _polished_button(caption: String,rect: Rect2,action: Callable,tone: String,icon: String,px: int,parent: Control=null) -> Button:
+	var btn:=_btn(caption,rect,action,tone,"",px,parent)
+	if not icon.is_empty():
+		btn.accessibility_name=caption
+		btn.text=""
+		var iw:=minf(rect.size.y*.44,px*.80)
+		var face:=_font()
+		var label_width:=ceilf(face.get_string_size(caption,HORIZONTAL_ALIGNMENT_LEFT,-1,px).x)+2.
+		var combined:=iw+9.+label_width
+		var start:=(rect.size.x-combined)*.5
+		var fg:=Color("#fff8e8") if tone=="red" else NAVY
+		var glyph:=_art(_icon(icon,fg),Rect2(start,(rect.size.y-iw)*.5-3.,iw,iw),btn)
+		glyph.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		_label(caption,Rect2(start+iw+9.,-2.,label_width,rect.size.y),px,fg,900,btn)
+	var tones: Dictionary={
+		"red":["#ff6d94","#ff174f","#e6003c","#ab002b","#ff8ea8"],
+		"gold":["#fff2ad","#ffd426","#f9b903","#cc7802","#fff0a1"],
+		"cream":["#ffffff","#fff5e8","#fae3ca","#e0ba95","#fffdf6"]
+	}
+	var chosen: Array=tones.get(tone,tones.cream)
+	for state in ["normal","hover","pressed"]:
+		var key: String="button:"+tone+":"+str(rect.size)+":"+state
+		var tex: Texture2D=generated_icons.get(key)
+		if not tex:
+			var w:=int(rect.size.x)*2
+			var h:=int(rect.size.y)*2
+			var body:="<svg xmlns='http://www.w3.org/2000/svg' width='%d' height='%d' viewBox='0 0 200 80' preserveAspectRatio='none'><defs><linearGradient id='s' x2='.20' y2='1'><stop stop-color='%s'/><stop offset='.32' stop-color='%s'/><stop offset='.77' stop-color='%s'/><stop offset='1' stop-color='%s'/></linearGradient><radialGradient id='g' cx='.22' cy='0' r='.78'><stop stop-color='#ffffff' stop-opacity='.25'/><stop offset='1' stop-color='#ffffff' stop-opacity='0'/></radialGradient></defs><rect x='4' y='8' width='192' height='68' rx='29' fill='#80552b' opacity='.15'/><rect x='2' y='2' width='196' height='68' rx='29' fill='url(#s)' stroke='%s' stroke-width='1.8'/><rect x='6' y='5' width='188' height='61' rx='28' fill='url(#g)'/></svg>" % [w,h,chosen[0],chosen[1],chosen[2],chosen[3],chosen[4]]
+			var raster:=Image.new()
+			raster.load_svg_from_string(body)
+			tex=ImageTexture.create_from_image(raster)
+			generated_icons[key]=tex
+		var skin:=StyleBoxTexture.new()
+		skin.texture=tex
+		skin.modulate_color=Color(.91,.91,.91) if state=="pressed" else Color.WHITE
+		btn.add_theme_stylebox_override(state,skin)
+	return btn
 
 func _art_levels() -> void:
 	_new_scene("levels")
-	var art:=_art(LEVELS_ART,Rect2(0,0,420,960))
-	var src:=Vector2(830,1894)
-	var mul:=Vector2(420,960)/src
+	_icon_button("back","Back to Home",Rect2(18,55,57,57),show_home)
+	_label("Levels",Rect2(98,46,226,70),59,NAVY,1000)
+	var scroll:=ScrollContainer.new()
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_fill(10,137,400,790,scroll)
+	stage.add_child(scroll)
+	var body:=Control.new()
+	body.custom_minimum_size=Vector2(400,182.*ceilf(float(levels.size())/6.))
+	body.mouse_filter=Control.MOUSE_FILTER_PASS
+	scroll.add_child(body)
 	var unlocked:=_played()
-	var xs: Array[float]=[35,163,292,419,548,674]
-	var ys: Array[float]=[497,887,1273,1656]
-	var replace := PackedFloat32Array()
-	replace.resize(24)
-	for idx in range(levels.size()):
-		var state:=0
-		if _completed(idx): state=1
-		elif idx==unlocked: state=2
-		replace[idx]=float(state)
-	var stencil:=ShaderMaterial.new()
-	stencil.shader=preload("res://assets/levels-art.gdshader")
-	stencil.set_shader_parameter("states",replace)
-	art.material=stencil
-	_art_button(Rect2(15,66,58,58),"Back to Home",show_home)
-	for idx in range(levels.size()):
-		var x:=idx%6
-		var y:=idx/6
-		var left:=xs[x]*mul.x
-		var top:=ys[y]*mul.y
-		var box:=Rect2(left,top,62,66)
-		var done: bool=_completed(idx)
-		var cur: bool=idx==unlocked
-		if idx>=6 and done:
-			var tick:=TextureRect.new()
-			tick.texture=_icon("check",Color("#fff3de"))
-			tick.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
-			tick.mouse_filter=Control.MOUSE_FILTER_IGNORE
-			stage.add_child(tick)
-			_fill(left+25,top+50,13,12,tick)
-		_art_button(box,"Level %d%s" % [idx+1," complete" if done else " locked" if idx>unlocked else ""],func(): start_level(idx,true),idx>unlocked)
+	for chapter in range(ceili(float(levels.size())/6.)):
+		var y:=chapter*182.
+		_label("CHAPTER %02d" % (chapter+1),Rect2(20,y+13,360,30),20,Color("#97511e"),1000,body)
+		_label(CHAPTERS[chapter],Rect2(9,y+43,382,39),33,NAVY,1000,body)
+		var first:=chapter*6
+		var count:=mini(levels.size()-first,6)
+		var origin:=(400.-count*61.)*.5
+		for col in range(count):
+			var idx:=first+col
+			var done:=_completed(idx)
+			var locked:=idx>unlocked and not done
+			var tone:="red" if done else ("off" if locked else "selected")
+			var button:=_btn("%02d" % (idx+1),Rect2(origin+col*61.,y+100,58,68),func():
+				level_list_scroll=scroll.scroll_vertical
+				start_level(idx,true),tone,"",24 if idx==99 else 28,body)
+			button.disabled=locked
+			button.accessibility_name="Level %d%s" % [idx+1," complete" if done else (" locked" if locked else "")]
+			if done or locked:
+				_art(_icon("check" if done else "lock",Color("#fff6e5") if done else Color("#7a655c")),Rect2(origin+col*61.+21,y+150,15,13),body)
+	if level_list_scroll<0: level_list_scroll=maxi(0,_chapter_for(unlocked)*182-48)
+	scroll.set_deferred("scroll_vertical",level_list_scroll)
+
+func show_store() -> void:
+	_new_scene("store")
+	_icon_button("back","Back to Home",Rect2(17,27,55,55),show_home)
+	_label("Store",Rect2(127,25,163,58),48,NAVY,1000)
+	_wallet_badge(Rect2(285,27,118,53))
+	var scroll:=ScrollContainer.new()
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode=ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_fill(10,97,400,834,scroll)
+	stage.add_child(scroll)
+	var body:=Control.new()
+	body.custom_minimum_size=Vector2(400,851)
+	body.mouse_filter=Control.MOUSE_FILTER_PASS
+	scroll.add_child(body)
+	_panel(Rect2(8,6,384,101),Color("#fff0dc"),27,body)
+	_art(_icon("hint",Color("#df910b")),Rect2(25,20,65,65),body)
+	_label("1 Hint",Rect2(100,21,154,47),34,NAVY,1000,body)
+	_label("%d available" % wallet.hints(),Rect2(115,62,135,27),15,Color("#84532f"),800,body)
+	_polished_button("500",Rect2(263,28,111,57),_store_hint_sheet,"gold","coin",26,body)
+	_label("Paint Colors",Rect2(20,119,360,56),36,NAVY,1000,body)
+	var j:=0
+	for id in PAINT:
+		var row:=floori(float(j)/2.)
+		var col:=j%2
+		var rect:=Rect2(8.+col*193.,182.+row*173.,184.,161.) if j<6 else Rect2(8.,703.,384.,123.)
+		_panel(rect,Color("#fff0dd"),25,body)
+		var swatch_rect:=Rect2(rect.position+Vector2(45,10),Vector2(92,68)) if j<6 else Rect2(rect.position+Vector2(13,18),Vector2(113,83))
+		_art(_swatch(id),swatch_rect,body)
+		_art_button(swatch_rect,"Preview "+str(PAINT[id][0]),_paint_sheet.bind(id),false,body)
+		var title_box:=Rect2(rect.position+Vector2(0,78),Vector2(184,30)) if j<6 else Rect2(rect.position+Vector2(124,17),Vector2(240,39))
+		_label(PAINT[id][0],title_box,25,NAVY,1000,body)
+		var where:=Rect2(rect.position+Vector2(15,108),Vector2(154,49)) if j<6 else Rect2(rect.position+Vector2(150,61),Vector2(213,51))
+		var equipped: bool=wallet.active_paint()==id
+		var owned:=wallet.owns_paint(id)
+		var caption: String="Equipped" if equipped else ("Equip" if owned else _price(int(PAINT[id][2])))
+		var tone:="red" if equipped else ("cream" if owned else "gold")
+		var glyph:="check" if equipped else ("" if owned else "coin")
+		_polished_button(caption,where,_paint_sheet.bind(id),tone,glyph,22,body)
+		j+=1
+
+func _price(amt: int) -> String:
+	return "%d,%03d" % [amt/1000,amt%1000] if amt>=1000 else str(amt)
+
+func _swatch(id: String) -> Texture2D:
+	var key:="swatch:"+id
+	if generated_icons.has(key): return generated_icons[key]
+	var paint:=Color(PAINT[id][1])
+	var stops:=""
+	if id=="rainbow":
+		stops="<stop stop-color='#fa365e'/><stop offset='.21' stop-color='#ffaa29'/><stop offset='.40' stop-color='#f8df42'/><stop offset='.55' stop-color='#22cb80'/><stop offset='.77' stop-color='#258ef8'/><stop offset='1' stop-color='#862deb'/>"
+	else:
+		stops="<stop stop-color='#%s'/><stop offset='.50' stop-color='#%s'/><stop offset='1' stop-color='#%s'/>" % [paint.lightened(.34).to_html(false),paint.to_html(false),paint.darkened(.28).to_html(false)]
+	var svg:="<svg xmlns='http://www.w3.org/2000/svg' width='220' height='158' viewBox='0 0 110 79'><defs><linearGradient id='oil' x2='1' y2='1'>%s</linearGradient><pattern id='stripe' width='21' height='21' patternUnits='userSpaceOnUse' patternTransform='rotate(42)'><rect width='10' height='21' fill='#fff' opacity='.18'/></pattern></defs><g transform='rotate(-8 54 38)'><rect x='7' y='9' width='92' height='63' rx='19' fill='#673d2b' opacity='.27'/><rect x='7' y='4' width='92' height='62' rx='19' fill='url(#oil)'/><rect x='7' y='4' width='92' height='62' rx='19' fill='url(#stripe)'/><path d='M16 24Q18 10 34 10h5' fill='none' stroke='#fff' stroke-opacity='.81' stroke-linecap='round' stroke-width='3'/></g><circle cx='101' cy='13' r='7' fill='url(#oil)'/><circle cx='106' cy='25' r='3' fill='url(#oil)'/></svg>" % stops
+	var im:=Image.new()
+	im.load_svg_from_string(svg)
+	var tx:=ImageTexture.create_from_image(im)
+	generated_icons[key]=tx
+	return tx
+
+func _close_sheet() -> void:
+	if not is_instance_valid(layer): return
+	layer.hide()
+	layer.queue_free()
+	layer=null
+	finger=-1
+
+func _sheet() -> void:
+	_close_sheet()
+	layer=Control.new()
+	layer.mouse_filter=Control.MOUSE_FILTER_STOP
+	_fill(0,0,420,960,layer)
+	stage.add_child(layer)
+	var tint:=ColorRect.new()
+	tint.color=Color("#1c254661")
+	_fill(0,0,420,960,tint)
+	layer.add_child(tint)
+	_panel(Rect2(0,594,420,366),Color("#fff1e0"),29,layer)
+
+func _paint_sheet(id: String) -> void:
+	_sheet()
+	var row:Array=PAINT[id]
+	var owned:=wallet.owns_paint(id)
+	var cost:=int(row[2])
+	var short:=maxi(0,cost-wallet.balance())
+	_label(str(row[0]),Rect2(16,610,388,50),42,NAVY,1000,layer)
+	for i in range(3):
+		_art(_swatch(id),Rect2(64+i*101,676,91,68),layer)
+	var copy:="Equipped paint" if wallet.active_paint()==id else "Already in your collection" if owned else "%s coins  •  %s left after purchase" % [_price(cost),_price(wallet.balance()-cost)]
+	if not owned and short>0: copy="%s more coins needed  •  %d wins" % [_price(short),ceili(short/20.)]
+	_label(copy,Rect2(12,757,396,62),20,NAVY,900,layer)
+	_polished_button("Cancel",Rect2(20,835,146,63),_close_sheet,"cream","",24,layer)
+	var action:="Back to play" if short>0 and not owned else ("Equip" if owned else "Buy & equip")
+	_polished_button(action,Rect2(176,835,222,63),func():
+		if not owned and short>0:
+			show_home()
+			return
+		var result: Error=wallet.equip_paint(id) if owned else wallet.buy_paint(id)
+		if result==OK:
+			_click("gold")
+			show_store()
+		else:
+			_label("Couldn’t save. Tap again to retry.",Rect2(12,909,396,31),16,Color("#91371f"),850,layer),
+		"red","",23,layer)
+
+func _store_hint_sheet() -> void:
+	_sheet()
+	var short:=maxi(0,HINT_PRICE-wallet.balance())
+	_label("1 Hint",Rect2(16,621,388,62),45,NAVY,1000,layer)
+	_label("500 coins  •  %d available" % wallet.hints(),Rect2(16,684,388,53),24,NAVY,900,layer)
+	var copy:="%d coins left after purchase" % (wallet.balance()-HINT_PRICE) if short==0 else "%d more coins needed" % short
+	_label(copy,Rect2(16,755,388,54),20,NAVY,900,layer)
+	_polished_button("Cancel",Rect2(20,835,146,63),_close_sheet,"cream","",24,layer)
+	_polished_button("Buy hint" if short==0 else "Back to play",Rect2(176,835,222,63),func():
+		if short>0: show_home()
+		elif wallet.buy_hint()==OK:
+			_click("gold")
+			show_store()
+		else: _label("Couldn’t save. Tap again to retry.",Rect2(12,909,396,31),16,Color("#91371f"),850,layer),
+		"red","",23,layer)
 
 func _art_win(moves: int, best: int) -> void:
 	# Same stage, camera, and meshes as the last swipe; art goes behind the live board.
@@ -1048,12 +1386,15 @@ func _art_win(moves: int, best: int) -> void:
 	_art(_source_region(VICTORY_ART,Rect2(401,1490,251,88)),Rect2(203,755,127,44.6),victory_stats)
 	_label(str(moves),Rect2(30,755,60,40),26,NAVY,1000,victory_stats).horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
 	_label(str(best),Rect2(334,755,66,40),26,NAVY,1000,victory_stats).horizontal_alignment=HORIZONTAL_ALIGNMENT_LEFT
+	_panel(Rect2(166,690,88,31),Color("#ffe6a5"),14,victory_stats)
+	_art(_icon("coin",Color("#ad601b")),Rect2(176,694,22,22),victory_stats)
+	_label("+20",Rect2(195,690,51,31),19,Color("#8a4919"),1000,victory_stats)
 	if last_level+1<levels.size():
 		next_button=_art_button(Rect2(34,812,352,85),"Next Level",_next)
 	else:
 		# Preserve the gold artwork; replace only the footer's Next label.
 		victory_style.set_shader_parameter("hide_next",true)
-		_label("All 24 levels complete",Rect2(33,728,354,30),24,Color("#8a4919"),1000,victory_stats)
+		_label("ALL %d LEVELS COMPLETE!" % levels.size(),Rect2(33,728,354,30),24,Color("#8a4919"),1000,victory_stats)
 		next_button=_btn("Levels",Rect2(34,816,352,80),_next,"red","grid",34,victory_stats)
 	_art_button(Rect2(135,900,150,49),"Replay",func():
 		if not advance_busy:
@@ -1152,7 +1493,7 @@ func _victory_record() -> void:
 	if not captured_reveal: push_error("Victory title did not finish its reveal")
 	await _qa_click(Vector2(210,853))
 	while advance_busy: await get_tree().process_frame
-	if screen!="game" or last_level!=7 or int(run.moves)!=0 or int(run.mask)!=(1<<int(run.pos)):
+	if screen!="game" or last_level!=7 or int(run.moves)!=0 or run.mask!=Puzzle.initial(int(run.pos)):
 		push_error("Next Level did not start cleanly")
 		get_tree().quit(1)
 		return
@@ -1171,7 +1512,7 @@ func _victory_controls_qa() -> void:
 	await move(int(route[-1]))
 	if not celebrating: push_error("Victory should animate")
 	await _qa_click(Vector2(210,925))
-	if screen!="game" or last_level!=0 or int(run.moves)!=0 or int(run.mask)!=(1<<int(run.pos)):
+	if screen!="game" or last_level!=0 or int(run.moves)!=0 or run.mask!=Puzzle.initial(int(run.pos)):
 		push_error("Replay should work immediately, even during the ripple")
 	config.reduced=true
 	start_level(20)
@@ -1201,7 +1542,7 @@ func _campaign_qa() -> void:
 	await move(1)
 	if int(run.moves)!=1: push_error("Level 02 right opening was not playable")
 	await undo_move()
-	if int(run.pos)!=a or int(run.mask)!=(1<<a): push_error("Undo did not restore Level 02 opening")
+	if int(run.pos)!=a or run.mask!=Puzzle.initial(a): push_error("Undo did not restore Level 02 opening")
 	await move(0)
 	if int(run.moves)!=1: push_error("Level 02 upper opening was not playable")
 	start_level(2)
@@ -1230,9 +1571,9 @@ func _campaign_qa() -> void:
 	await _shot("11-Level-24-Tall-Tray")
 	for direction in levels[23].solution: await move(int(direction))
 	if screen!="win" or not _completed(23): push_error("Level 24 did not finish")
-	await _shot("12-Campaign-Complete")
+	await _shot("12-Level-24-Complete")
 	await _qa_click(Vector2(210,851))
-	if screen!="levels": push_error("Finale did not return to Levels")
+	if screen!="game" or last_level!=24: push_error("Level 24 did not advance to the new chapter")
 	print("CAMPAIGN PASS: new openings, wall, revisited pad, adaptive Hint and finale")
 	config.reduced=false
 
@@ -1274,3 +1615,182 @@ func _short_screen_qa() -> void:
 	await _shot("14-Short-Screen-Settings")
 	print("SHORT SCREEN PASS: 360x640 play and Settings screenshots")
 	await _quit_clean()
+
+# Recording is driven by the same handlers as touch and keyboard. Its save is memory-only.
+func _motion_capture() -> void:
+	_sync_music()
+	var parts:=motion_qa.split(",",true,1)
+	var mode:String=parts[0]
+	var output:String=parts[1] if parts.size()==2 else ""
+	if not output.is_empty(): DirAccess.make_dir_recursive_absolute(output)
+	if mode=="home":
+		config.coins=780
+		HomeMotion.shine_wait=2.25
+		config.completed={"0":true}
+		show_home()
+		await get_tree().create_timer(.51).timeout
+		await _motion_shot(output,"01-home-first-landing")
+		await get_tree().create_timer(.94).timeout
+		await _motion_shot(output,"02-home-three-tiles")
+		await get_tree().create_timer(1.33).timeout
+		await _motion_shot(output,"03-home-return-jump")
+		await get_tree().create_timer(.57).timeout
+		show_store()
+		await get_tree().create_timer(.46).timeout
+		await _motion_shot(output,"04-store")
+		_paint_sheet("ocean")
+		await get_tree().create_timer(.62).timeout
+		if wallet.buy_paint("ocean")!=OK: _motion_fail("Ocean transaction failed")
+		show_home()
+		await get_tree().create_timer(1.49).timeout
+		await _motion_shot(output,"05-home-ocean")
+		await get_tree().create_timer(2.55).timeout
+	elif mode=="roll":
+		config["chapter_seen"]={"0":true}
+		wallet.data.paint_owned={"raspberry":true,"ocean":true}
+		wallet.equip_paint("ocean")
+		start_level(1)
+		await get_tree().create_timer(.53).timeout
+		await move(1)
+		await get_tree().create_timer(.32).timeout
+		await undo_move()
+		await get_tree().create_timer(.62).timeout
+		var directions: Array=levels[1].solution
+		var seen: Dictionary={}
+		for d in directions:
+			seen[int(d)]=true
+			await move(int(d))
+			if screen=="game": await get_tree().create_timer(.30).timeout
+			if int(run.moves)==2: await _motion_shot(output,"06-visible-roll")
+		if seen.size()!=4 or screen!="win": _motion_fail("Four-direction playback failed")
+		await get_tree().create_timer(2.04).timeout
+		await _motion_shot(output,"07-completed-roll")
+		await get_tree().create_timer(.35).timeout
+	elif mode=="chapter":
+		start_level(0)
+		await get_tree().create_timer(1.22).timeout
+		await _motion_shot(output,"08-chapter-01-intro")
+		await _wait_chapter()
+		await get_tree().create_timer(.46).timeout
+		await _capture_boundary(5,output,"09-chapter-02")
+		await _capture_boundary(23,output,"10-chapter-05")
+		await _capture_boundary(95,output,"11-chapter-17")
+		await _motion_prime(99)
+		await get_tree().create_timer(.19).timeout
+		await move(int(levels[99].solution[-1]))
+		await get_tree().create_timer(2.18).timeout
+		await _motion_shot(output,"12-level-100-finale")
+		if screen!="win" or last_level!=99 or not _completed(99): _motion_fail("Level 100 finale not reached")
+		await get_tree().create_timer(.42).timeout
+		_next()
+		if screen!="levels": _motion_fail("Level 100 did not return to level selection")
+		await get_tree().create_timer(.45).timeout
+	else:
+		await _motion_regression()
+	if qa_completed: return
+	print("MOTION QA PASS ",mode)
+	await _quit_clean()
+
+func _motion_shot(output: String,caption: String) -> void:
+	if output.is_empty() or DisplayServer.get_name()=="headless": return
+	await RenderingServer.frame_post_draw
+	var img:=get_viewport().get_texture().get_image()
+	img.save_png(output.path_join(caption+".png"))
+
+func _motion_prime(index: int) -> void:
+	if not config.has("chapter_seen"): config["chapter_seen"]={}
+	config.chapter_seen[str(_chapter_for(index))]=true
+	var original: bool=config.reduced
+	config.reduced=true
+	start_level(index)
+	for i in range(levels[index].solution.size()-1):
+		await move(int(levels[index].solution[i]))
+	config.reduced=original
+	board_view.reduced=original
+	_show_game()
+	await get_tree().process_frame
+
+func _capture_boundary(index: int,output: String,caption: String) -> void:
+	await _motion_prime(index)
+	await get_tree().create_timer(.16).timeout
+	var wallet_before:int=wallet.balance()
+	await move(int(levels[index].solution[-1]))
+	if screen!="win" or wallet.balance()!=wallet_before+20: _motion_fail("Boundary reward failed")
+	await get_tree().create_timer(1.80).timeout
+	_next()
+	if not is_instance_valid(chapter_cover): _motion_fail("Boundary intro missing")
+	await get_tree().create_timer(1.18).timeout
+	await _motion_shot(output,caption)
+	await _wait_chapter()
+	if last_level!=index+1 or int(run.moves)!=0: _motion_fail("Chapter destination was not loaded once")
+	await get_tree().create_timer(.56).timeout
+
+func _motion_regression() -> void:
+	for n in range(4):
+		show_home()
+		await get_tree().process_frame
+		var found:=0
+		for node in get_tree().get_nodes_in_group("test_home_motion"):
+			if node.is_visible_in_tree(): found+=1
+		if stage.find_children("HomeMotion","",false,false).size()!=1 or found>1: _motion_fail("Home duplicated")
+	config.reduced=true
+	start_level(0)
+	if not is_instance_valid(chapter_cover): _motion_fail("First-run chapter missing")
+	var revision:=scene_revision
+	var press:=InputEventScreenTouch.new()
+	press.index=3
+	press.pressed=true
+	press.position=Vector2(210,470)
+	_input(press)
+	var release:=InputEventScreenTouch.new()
+	release.index=3
+	release.position=Vector2(335,470)
+	_input(release)
+	if last_level!=0 or is_instance_valid(chapter_cover) or scene_revision!=revision or int(run.moves)!=0: _motion_fail("Chapter tap leaked or rebuilt board")
+	var first_mask: Vector3i=run.mask
+	var old_id: String=run.id
+	await move(1)
+	var saved_mask: Vector3i=run.mask
+	show_home()
+	start_level(0,true)
+	if is_instance_valid(chapter_cover) or run.mask!=saved_mask or run.id!=old_id: _motion_fail("Resume state not exact")
+	await undo_move()
+	if run.mask!=first_mask or int(run.moves)!=0: _motion_fail("Undo failed after reopening")
+	# Verify legacy save and new save on a throwaway directory, never the player's save.
+	var sample_path:="user://motion-regression-%s.json" % str(Time.get_ticks_usec())
+	var probe:=SaveWallet.new()
+	var legacy:=FileAccess.open(sample_path,FileAccess.WRITE)
+	var done:={}
+	for i in range(24): done[str(i)]=true
+	legacy.store_string(JSON.stringify({"layout_rev":3,"best":{"0":5},"completed":done,"sound":false}))
+	legacy.close()
+	if probe.load_save(sample_path)!=OK or probe.balance()!=480 or probe.data.sound: _motion_fail("Legacy migration failed")
+	if probe.load_save(sample_path)!=OK or probe.balance()!=480: _motion_fail("Legacy reward duplicated")
+	probe.data.chapter_seen={"4":true}
+	probe.data.run={"level":24,"mask":Puzzle.encode(Puzzle.paint(Puzzle.initial(0),70)),"id":"reopen-receipt"}
+	if probe.save_game()!=OK: _motion_fail("New-format save failed")
+	var reopened:=SaveWallet.new()
+	if reopened.load_save(sample_path)!=OK or not reopened.data.chapter_seen.has("4") or not Puzzle.contains(Puzzle.decode(reopened.data.run.mask),70):
+		_motion_fail("Chapter and multiword paint did not persist across reopen")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(sample_path))
+	if levels.size()!=100: _motion_fail("100 levels not loaded")
+	for idx in [5,23,95,99]:
+		await _motion_prime(idx)
+		var before:int=wallet.balance()
+		await move(int(levels[idx].solution[-1]))
+		if screen!="win" or wallet.balance()!=before+20: _motion_fail("Completion did not pay exactly once")
+		_next()
+		if idx<99:
+			if not is_instance_valid(chapter_cover): _motion_fail("Chapter transition absent")
+			chapter_cover.finish()
+			if last_level!=idx+1 or int(run.moves)!=0: _motion_fail("Wrong chapter destination")
+		elif screen!="levels": _motion_fail("Level 100 finale should only return to levels")
+	# Recovery search is based on current painted state, never on designer routes.
+	start_level(24)
+	var hint:=await _hint_from(int(run.pos),run.mask,levels[24].cells.size(),scene_revision)
+	if hint<0 or transitions[int(run.pos)][hint].is_empty(): _motion_fail("Live Level 25 hint failed")
+
+func _motion_fail(message: String) -> void:
+	push_error(message)
+	qa_completed=true
+	get_tree().quit(1)
