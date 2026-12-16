@@ -4,9 +4,8 @@ config_version=5
 config/name="Color Roll 3D"
 config/icon="res://assets/app-icon.svg"
 config/version="1.1.0"
-boot_splash/show_image=false
-boot_splash/bg_color=Color(0, 0, 0, 1)
-run/main_scene="res://main.tscn"
+boot_splash/minimum_display_time=1000
+run/main_scene="res://boot.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 [display]
 window/size/viewport_width=420

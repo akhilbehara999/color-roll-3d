@@ -141,7 +141,12 @@ func _coin_icon() -> Texture2D:
 	return t
 
 func _amount(n: int) -> String:
-	return "%d,%03d" % [n/1000,n%1000] if n>=1000 else str(n)
+	var value:=str(maxi(0,n))
+	var grouped:=""
+	for i in range(value.length()):
+		if i>0 and (value.length()-i)%3==0: grouped+=","
+		grouped+=value[i]
+	return grouped
 
 func _name(id: String) -> String: return NAMES[IDS.find(id)]
 func _cost(id: String) -> int: return COSTS[IDS.find(id)]

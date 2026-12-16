@@ -5,7 +5,7 @@ const Puzzle = preload("res://puzzle.gd")
 const SaveWallet = preload("res://save_wallet.gd")
 const BoardView = preload("res://board.gd")
 const Studio = preload("res://revised_studio.gd")
-const GODOT_LOGO = preload("res://assets/godot-engine.svg")
+const CampaignFinale = preload("res://campaign_finale.gd")
 const THEME_TRACK = preload("res://assets/pearl-and-paint.ogg")
 const CAMPAIGN_REV := 3
 const VictoryParticles = preload("res://victory_particles.gd")
@@ -70,6 +70,7 @@ var character_shop
 var shop_balance: Label
 var store_return := "home"
 var intro_active:=false
+var finale_view: Control
 var config := {"sound":true,"vibration":true,"reduced":false,"contrast":false,"music":true,"touch_tip_seen":false,"best":{},"completed":{},"run":{}}
 var run := {}
 var busy := false
@@ -152,6 +153,7 @@ func _ready() -> void:
 	elif argv.has("--victory-video"): call_deferred("_victory_record")
 	elif argv.has("--short-screen"): call_deferred("_short_screen_qa")
 	elif not custom_qa.is_empty(): call_deferred("_capture_all")
+	elif has_meta("boot_owns_intro"): intro_active=true
 	elif DisplayServer.get_name()!="headless": _opening(argv.has("--intro-video"))
 
 func _load_test_routes() -> void:
@@ -175,16 +177,6 @@ func _opening(recording: bool) -> void:
 	var hidden_stage:=stage
 	var home_motion:=stage.get_node_or_null("HomeMotion")
 	if home_motion: home_motion.hide()
-	var cover:=ColorRect.new()
-	cover.color=Color.BLACK
-	cover.mouse_filter=Control.MOUSE_FILTER_STOP
-	_fill(0,0,420,960,cover)
-	add_child(cover)
-	var logo:=_art(GODOT_LOGO,Rect2(63,421,294,118.86),cover)
-	logo.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	await get_tree().create_timer(.50).timeout
-	cover.hide()
-	cover.queue_free()
 	if not config.reduced or recording:
 		var intro:=_splash(recording)
 		intro.connect("handoff",func():
@@ -309,6 +301,7 @@ func _new_scene(name: String) -> void:
 	_fill(0,0,420,960,stage)
 	add_child(stage)
 	screen=name
+	finale_view=null
 	character_shop=null
 	shop_balance=null
 	layer=null
@@ -848,6 +841,20 @@ func win(origin_tile: int) -> void:
 		return
 	if int(config.get("frontier_run",{}).get("level",-1))==last_level: config["frontier_run"]={}
 	level_list_scroll=-1
+	if last_level+1==levels.size():
+		if not config.reduced:
+			screen="finishing_campaign"
+			var version_before:=scene_revision
+			await get_tree().create_timer(.17).timeout
+			if version_before!=scene_revision: return
+			_click("ripple")
+			await board_view.ripple_from(origin_tile,int(run.pos))
+			if version_before!=scene_revision: return
+			board_view.character_victory()
+			await get_tree().create_timer(.28).timeout
+			if version_before!=scene_revision: return
+		_open_campaign_finale(int(config.last_payout.get("coins",20)),int(config.best[id]))
+		return
 	if config.reduced: board_view.character_victory()
 	_art_win(moves,int(config.best[id]))
 	var version:=scene_revision
@@ -863,6 +870,24 @@ func win(origin_tile: int) -> void:
 	if version!=scene_revision or not celebrating: return
 	board_view.character_victory()
 	_reveal_victory()
+
+func _open_campaign_finale(coins: int,best: int) -> void:
+	_new_scene("win")
+	stage.modulate.a=1.
+	var finale:=CampaignFinale.new()
+	finale.reward=coins
+	finale.balance=wallet.balance()
+	finale.best=best
+	finale.reduced=config.reduced
+	_fill(0,0,420,960,finale)
+	finale_view=finale
+	finale.home_requested.connect(show_home)
+	finale.levels_requested.connect(show_levels)
+	finale.reward_revealed.connect(func():
+		_click("gold")
+		if config.vibration and OS.has_feature("mobile"): Input.vibrate_handheld(25))
+	stage.add_child(finale)
+	if config.reduced: _click("gold")
 
 func _reveal_victory() -> void:
 	_click("gold")
@@ -935,7 +960,7 @@ func _next() -> void:
 	advance_busy=false
 
 func _input(e: InputEvent) -> void:
-	if intro_active: return
+	if intro_active or is_instance_valid(finale_view): return
 	if is_instance_valid(chapter_cover):
 		var tapped: bool = (e is InputEventScreenTouch and e.pressed) or (e is InputEventMouseButton and e.pressed and e.button_index==MOUSE_BUTTON_LEFT)
 		var key: bool = e is InputEventKey and e.pressed and not e.echo and e.keycode in [KEY_SPACE,KEY_ENTER,KEY_KP_ENTER,KEY_ESCAPE]
@@ -1225,7 +1250,11 @@ func _art_button(rect: Rect2, caption: String, cb: Callable, locked := false, pa
 func _wallet_badge(rect: Rect2) -> Label:
 	_panel(rect,Color("#fff0dd"),24,stage)
 	_art(_icon("coin",Color("#a66116")),Rect2(rect.position+Vector2(9,8),Vector2(35,35)))
-	return _label(_price(wallet.balance()),Rect2(rect.position+Vector2(42.,0.),Vector2(rect.size.x-44.,rect.size.y)),27 if wallet.balance()<1000 else 22,NAVY,1000)
+	var amount:=_price(wallet.balance())
+	var px:=27
+	var face:=_font(1000)
+	while px>11 and face.get_string_size(amount,HORIZONTAL_ALIGNMENT_LEFT,-1,px).x>rect.size.x-49.: px-=1
+	return _label(amount,Rect2(rect.position+Vector2(41.,0.),Vector2(rect.size.x-43.,rect.size.y)),px,NAVY,1000)
 
 func _art_home() -> void:
 	_new_scene("home")
@@ -1410,7 +1439,12 @@ func _character_transaction(id: String,shop: Control) -> void:
 	if config.vibration and OS.has_feature("mobile"): Input.vibrate_handheld(14)
 
 func _price(amt: int) -> String:
-	return "%d,%03d" % [amt/1000,amt%1000] if amt>=1000 else str(amt)
+	var value:=str(maxi(0,amt))
+	var grouped:=""
+	for i in range(value.length()):
+		if i>0 and (value.length()-i)%3==0: grouped+=","
+		grouped+=value[i]
+	return grouped
 
 func _swatch(id: String) -> Texture2D:
 	var key:="swatch:"+id
@@ -1815,14 +1849,22 @@ func _motion_capture() -> void:
 		config.paint_owned={"raspberry":true,"ocean":true}
 		wallet.equip_paint("ocean")
 		config.ownedCharacterIds=["pearl","kai","nova","pip","bolt","moss"]
-		wallet.equip_character("moss")
+		wallet.equip_character("nova")
 		await _motion_prime(499)
 		await get_tree().create_timer(.44).timeout
 		await move(int(levels[499].solution[-1]))
-		await get_tree().create_timer(2.24).timeout
-		if screen!="win" or not _completed(499): _motion_fail("Level 500 finale failed");return
-		await _motion_shot(output,"11-Level-500-Finale")
-		await get_tree().create_timer(.63).timeout
+		var frames_left:=420
+		while not is_instance_valid(finale_view) and frames_left>0:
+			frames_left-=1
+			await get_tree().process_frame
+		if screen!="win" or not _completed(499) or not is_instance_valid(finale_view) or wallet.balance()!=999999:
+			_motion_fail("Level 500 finale or exact 999,999 coin reward failed")
+			return
+		await get_tree().create_timer(.97).timeout
+		await _motion_shot(output,"03-Prize-Animation")
+		await get_tree().create_timer(1.38).timeout
+		await _motion_shot(output,"04-Campaign-Congratulations")
+		await get_tree().create_timer(.80).timeout
 	elif mode=="largest":
 		config["chapter_seen"]={str(_chapter_for(352)):true}
 		start_level(352)
@@ -1949,7 +1991,7 @@ func _motion_regression() -> void:
 		await _motion_prime(idx)
 		var before:int=wallet.balance()
 		await move(int(levels[idx].solution[-1]))
-		if screen!="win" or wallet.balance()!=before+20: _motion_fail("Completion did not pay exactly once")
+		if screen!="win" or wallet.balance()!=before+(999999 if idx==499 else 20): _motion_fail("Completion did not pay exactly once")
 		_next()
 		if idx<499:
 			var changes_chapter:=_chapter_for(idx)!=_chapter_for(idx+1)

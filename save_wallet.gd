@@ -3,6 +3,8 @@ extends RefCounted
 
 const SAVE_PATH := "user://color-roll-save.json"
 const REWARD := 20
+const FINALE_LEVEL := 499 # Zero-based Level 500.
+const FINALE_REWARD := 999999
 const HINT_PRICE := 500
 const PRICES := {
 	"raspberry": 0, "ocean": 600, "mint": 300, "mango": 400,
@@ -18,7 +20,7 @@ const DEFAULTS := {
 	"music": true, "touch_tip_seen": false, "best": {}, "completed": {}, "run": {},
 	"layout_rev": 3, "wallet_version": 0, "coins": 0, "hint_uses": 0,
 	"paint_owned": {"raspberry": true}, "equipped_paint": "raspberry",
-	"last_payout": {},
+	"last_payout": {}, "campaign_500_rewarded": false,
 	"ownedCharacterIds": ["pearl"], "equippedCharacterId": "pearl", "store_tab": "paints",
 }
 # Keep this Dictionary's identity so the settings and the UI share one save.
@@ -133,9 +135,14 @@ func complete_run(run_id: String, level_index: int, moves: int, level_count: int
 	next.best[key] = mini(int(next.best.get(key, moves)), moves)
 	next.completed[key] = true
 	next.run = {}
-	next.coins = balance() + REWARD
+	var previous_clear: bool = data.completed.has(key) or data.best.has(key)
+	var first_finale: bool = level_index == FINALE_LEVEL and not previous_clear and not data.campaign_500_rewarded
+	var reward := FINALE_REWARD if first_finale else REWARD
+	if first_finale:
+		next.campaign_500_rewarded = true
+	next.coins = balance() + reward
 	# Only the latest receipt is needed: old IDs are never active again.
-	next.last_payout = {"id": run_id, "level": level_index, "coins": REWARD}
+	next.last_payout = {"id": run_id, "level": level_index, "coins": reward}
 	var result := _commit(next)
 	if result == OK:
 		_active_id = ""

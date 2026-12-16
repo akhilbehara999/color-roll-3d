@@ -38,7 +38,7 @@ func _ready() -> void:
 	scene.add_child(rim)
 	var camera:=Camera3D.new()
 	camera.projection=Camera3D.PROJECTION_ORTHOGONAL
-	camera.size=1.60 if ids.size()>1 else 1.49
+	camera.size=maxf(1.60,(float(ids.size()-1)*1.32+1.18)/(size.x/maxf(1.,size.y))) if ids.size()>1 else 1.49
 	camera.position=Vector3(0,1.27,4.30)
 	scene.add_child(camera)
 	camera.look_at(Vector3(0,.55,0),Vector3.UP)
@@ -76,6 +76,6 @@ func _process(delta: float) -> void:
 		var actor:=actors[i]
 		if actor.has_method("celebrate"):
 			var cycle:=fposmod(elapsed+.07*i,1.95)
-			if cycle<.94: actor.call("celebrate",cycle/.94,false)
+			if elapsed<2.65 and cycle<.94: actor.call("celebrate",cycle/.94,false)
 			else: actor.call("idle",cycle,false)
 		else: actor.rotation.z=.13*sin(elapsed*5.)
