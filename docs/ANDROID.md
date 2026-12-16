@@ -17,6 +17,6 @@ apksigner sign --ks /secure/location/release.p12 --out dist/Color-Roll-3D.apk di
 apksigner verify --verbose dist/Color-Roll-3D.apk
 ```
 
-Package ID: `com.akgames.colorroll3d`. Version: `1.0.0` (code `1`). Architecture: `arm64-v8a`.
+Package ID: `com.akgames.colorroll3d`. Version: `1.1.0` (code `2`). Architecture: `arm64-v8a`.
 
 Minimum Android API: 24 (Android 7.0). Target Android API: 36. The Compatibility renderer uses OpenGL ES 3.

@@ -1,6 +1,6 @@
 # Motion preview
 
-Open `project.godot` in Godot 4.8 (GL Compatibility). Run **F6** with the main scene open, or **F5** for the normal black Godot splash, Ak Games intro and animated Home. This local build does not change the public v1.0.0 release.
+Open `project.godot` in Godot 4.8 (GL Compatibility). Run **F6** with the main scene open, or **F5** for the normal black Godot splash, Ak Games intro and animated Home. These are the motion changes included in v1.1.0.
 
 - Home uses independent pearl, shadow, three paint surfaces, trail and clipped logo reflection. Store purchases apply to the tray and gameplay. The reflection counts visible Home time only.
 - Arrow keys or a drag move the pearl; **Z** undoes a swipe. The pearl's visible surface turns according to the traveled distance, including reversals. A blocked direction does not turn it.

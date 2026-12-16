@@ -976,6 +976,7 @@ func _tone(freq: float,length: float) -> AudioStreamWAV:
 
 func _verify_levels() -> void:
 	var errors:=0
+	var routes_checked:=0
 	for n in range(levels.size()):
 		var lvl: Dictionary=levels[n]
 		var t:=_transitions(lvl)
@@ -990,6 +991,7 @@ func _verify_levels() -> void:
 					if lvl.pads.has(route[j]):
 						push_error("Route crossed a pad on level %d" % (n+1));errors+=1
 		if not lvl.has("solution"): continue
+		routes_checked+=1
 		var pos:=int(lvl.start)
 		var mask:=Puzzle.initial(pos)
 		for d in lvl.solution:
@@ -1005,7 +1007,7 @@ func _verify_levels() -> void:
 	if not config.run.is_empty() or config.best.has("1") or int(config.best.get("0",-1))!=5 or _played()!=3:
 		push_error("Saved campaign migration lost unlocks or reused stale board data");errors+=1
 	config=old_settings
-	print("SOLVER VERIFIED ",levels.size()," levels; errors ",errors)
+	print("BOARD CHECK: ",levels.size()," layouts, ",routes_checked," reference routes; errors ",errors)
 	get_tree().quit(1 if errors else 0)
 
 func _shot(name: String) -> void:
