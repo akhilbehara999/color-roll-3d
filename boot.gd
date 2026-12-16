@@ -6,6 +6,7 @@ const GAME_PATH := "res://main.tscn"
 const SAVE_PATH := "user://color-roll-save.json"
 var game: Node
 var waiting_for_handoff:=true
+var studio_intro: Node
 
 func _ready() -> void:
 	var args:=OS.get_cmdline_user_args()
@@ -23,6 +24,7 @@ func _ready() -> void:
 	layer.layer=9
 	add_child(layer)
 	var intro:=Studio.new()
+	studio_intro=intro
 	intro.size=Vector2(420,960)
 	intro.sound_on=bool(save.get("sound",true))
 	intro.with_skip=not args.has("--intro-video")
@@ -43,8 +45,21 @@ func _open_direct(suppress_intro:=false) -> void:
 	queue_free()
 
 func _preload_game() -> void:
+	# Leave the video decoder alone during the opening roll. Use the still hold for Home's IO.
+	await get_tree().create_timer(1.03).timeout
+	if not waiting_for_handoff or not is_instance_valid(studio_intro): return
 	var started:=ResourceLoader.load_threaded_request(GAME_PATH,"PackedScene",false)
-	if started!=OK: push_warning("Could not start loading Home in the background.")
+	if started!=OK:
+		push_warning("Could not start loading Home in the background.")
+		return
+	while waiting_for_handoff and ResourceLoader.load_threaded_get_status(GAME_PATH)==ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		await get_tree().process_frame
+	if waiting_for_handoff and is_instance_valid(studio_intro) and float(studio_intro.get("clock"))<1.90 and ResourceLoader.load_threaded_get_status(GAME_PATH)==ResourceLoader.THREAD_LOAD_LOADED:
+		_mount_game()
+		var home: Control=game.get("stage")
+		if is_instance_valid(home):
+			var motion_node:=home.get_node_or_null("HomeMotion")
+			if motion_node: motion_node.hide()
 
 func _mount_game() -> void:
 	if is_instance_valid(game): return
@@ -64,6 +79,8 @@ func _handoff() -> void:
 	_mount_game()
 	var home: Control=game.get("stage")
 	if is_instance_valid(home):
+		var motion_node:=home.get_node_or_null("HomeMotion")
+		if motion_node: motion_node.show()
 		home.position.y=8.
 		home.create_tween().tween_property(home,"position:y",0.,.30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
