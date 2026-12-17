@@ -7,6 +7,7 @@ signal purchase_completed(id: String)
 const FONT = preload("res://assets/Nunito.ttf")
 const PEARL_SHADER = preload("res://assets/pearl.gdshader")
 const TILE_SHADER = preload("res://assets/tile.gdshader")
+const SHADOW_SHADER = preload("res://assets/shadow.gdshader")
 const NAVY := Color("#112547")
 const CREAM := Color("#fff0df")
 const INK_SOFT := Color("#81512f")
@@ -22,6 +23,17 @@ var vibration := true
 var _rig_script: Script
 var _grid: Control
 var _preview: Control
+var _sheet: Control
+var _title: Label
+var _preview_note: Label
+var _lane_buttons: Array[Button] = []
+var _preview_request := 0
+var _lane_ready := false
+var _lane_tween: Tween
+var _reward_bounce: Tween
+var _balance_tween: Tween
+var _reward_stars: Array[Label] = []
+var _portrait_queue: Array[Dictionary] = []
 var _confirm: Button
 var _balance: Label
 var _message: Label
@@ -155,6 +167,7 @@ func _active() -> String: return wallet.active_character() if is_instance_valid(
 func _cash() -> int: return wallet.balance() if is_instance_valid(wallet) else 1200
 
 func _build_cards() -> void:
+	_portrait_queue.clear()
 	if is_instance_valid(_grid):
 		_grid.hide()
 		_grid.queue_free()
@@ -176,8 +189,8 @@ func _build_cards() -> void:
 		card.mouse_filter=Control.MOUSE_FILTER_PASS
 		_box(body,Rect2(at,Vector2(195,252)),card)
 		_panel(Rect2(0,0,195,252),card)
-		var tray:=_render_scene(Rect2(12,6,171,166),card,id,false)
-		tray.viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
+		# Show the buttons first; render at most one card portrait per frame.
+		_portrait_queue.append({"card":card,"id":id})
 		_label(NAMES[i],Rect2(4,168,187,31),card,26)
 		var owned:=_owns(id)
 		var equipped:=_active()==id
@@ -202,7 +215,7 @@ func _build_cards() -> void:
 			tw.tween_property(card,"modulate:a",1.0,.22).set_delay(.04*(i/2))
 			tw.tween_property(card,"position:y",at.y,.26).set_delay(.04*(i/2)).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
-func _render_scene(at: Rect2,parent: Control,id: String,lane: bool) -> Dictionary:
+func _make_stage(at: Rect2,parent: Control,lane: bool) -> Dictionary:
 	var view:=TextureRect.new()
 	view.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
 	view.mouse_filter=Control.MOUSE_FILTER_IGNORE
@@ -210,8 +223,8 @@ func _render_scene(at: Rect2,parent: Control,id: String,lane: bool) -> Dictionar
 	var vp:=SubViewport.new()
 	vp.own_world_3d=true
 	vp.transparent_bg=true
-	vp.size=Vector2i(at.size*1.5)
-	vp.msaa_3d=Viewport.MSAA_2X
+	vp.size=Vector2i(at.size*1.25)
+	vp.render_target_update_mode=SubViewport.UPDATE_DISABLED
 	view.add_child(vp)
 	view.texture=vp.get_texture()
 	var world:=Node3D.new()
@@ -239,11 +252,30 @@ func _render_scene(at: Rect2,parent: Control,id: String,lane: bool) -> Dictionar
 	cam.position=Vector3(0.,3.4,5.6) if lane else Vector3(.17,1.35,4.6)
 	cam.look_at(Vector3(0,.20 if lane else .56,0),Vector3.UP)
 	cam.current=true
+	var shadow:=MeshInstance3D.new()
+	var plane:=PlaneMesh.new()
+	plane.size=Vector2(1.35,1.09)
+	shadow.mesh=plane
+	var sh:=ShaderMaterial.new()
+	sh.shader=SHADOW_SHADER
+	sh.set_shader_parameter("strength",.41)
+	shadow.material_override=sh
+	world.add_child(shadow)
+	return {"viewport":vp,"view":view,"world":world,"shadow":shadow,"id":""}
+
+func _set_stage_actor(stage: Dictionary,id: String,lane: bool) -> void:
+	if stage.id==id: return
+	var world: Node3D=stage.world
+	var old: Node3D=stage.get("actor")
+	if is_instance_valid(old):
+		world.remove_child(old)
+		old.queue_free()
 	var actor: Node3D
 	if id!="pearl" and _rig_script:
 		actor=_rig_script.new()
+		# Configure before entering the tree so _ready() won't build Kai first.
+		actor.set("avatar_id",id)
 		world.add_child(actor)
-		actor.setup(id)
 		actor.face(Vector2(.30,1.) if not lane else Vector2.DOWN,true)
 		actor.stride(.25,.45) if not lane else actor.idle(0.,reduced)
 	else:
@@ -259,21 +291,28 @@ func _render_scene(at: Rect2,parent: Control,id: String,lane: bool) -> Dictionar
 		actor.material_override=pearl
 		world.add_child(actor)
 		actor.position.y=.49
-	var shadow:=MeshInstance3D.new()
-	var plane:=PlaneMesh.new()
-	plane.size=Vector2(1.35,1.09)
-	shadow.mesh=plane
-	var sh:=ShaderMaterial.new()
-	sh.shader=load("res://assets/shadow.gdshader")
-	sh.set_shader_parameter("strength",.41)
-	shadow.material_override=sh
-	world.add_child(shadow)
-	return {"viewport":vp,"view":view,"world":world,"actor":actor,"shadow":shadow,"id":id,"pearl":actor is MeshInstance3D}
+	if lane: actor.scale=Vector3.ONE*.72
+	stage.actor=actor
+	stage.id=id
+	stage.pearl=actor is MeshInstance3D
 
 func open_preview(id: String) -> void:
 	if id not in IDS or _busy: return
 	close_preview()
 	_active_id=id
+	if not is_instance_valid(_preview): _make_preview()
+	_title.text=_name(id)
+	_preview_note.text="Character preview"
+	_refresh_preview()
+	_preview.show()
+	if not _turn.is_empty() and _turn.id==id:
+		_show_portrait()
+	if not _lane.is_empty() and _lane.id==id:
+		_show_lane()
+	if _turn.is_empty() or _turn.id!=id or not _lane_ready:
+		_load_preview(_preview_request,id)
+
+func _make_preview() -> void:
 	_preview=Control.new()
 	_preview.mouse_filter=Control.MOUSE_FILTER_STOP
 	_box(self,Rect2(Vector2.ZERO,size),_preview)
@@ -281,39 +320,61 @@ func open_preview(id: String) -> void:
 	dim.color=Color("#26113abc")
 	_box(_preview,Rect2(Vector2.ZERO,size),dim)
 	dim.mouse_filter=Control.MOUSE_FILTER_STOP
-	var sheet:=Control.new()
-	sheet.mouse_filter=Control.MOUSE_FILTER_STOP
-	_box(_preview,Rect2(12,169,396,766),sheet)
-	_panel(Rect2(0,0,396,766),sheet)
-	_label(_name(id),Rect2(55,13,286,50),sheet,43)
-	_button("×",Rect2(338,14,43,42),sheet,"cream",func(): close_preview(),26)
-	_label("Character preview",Rect2(55,65,286,27),sheet,17,INK_SOFT)
-	_turn=_render_scene(Rect2(86,96,223,217),sheet,id,false)
-	_panel(Rect2(16,318,364,216),sheet)
-	_lane=_render_scene(Rect2(24,324,348,155),sheet,id,true)
-	_lane.actor.scale=Vector3.ONE*.72
-	_lane_region=_lane.view
-	_lane_region.mouse_filter=Control.MOUSE_FILTER_STOP
-	_lane_region.gui_input.connect(_drag_lane)
-	_build_lane(Vector2.RIGHT)
-	_reset_actor(Vector2.RIGHT)
+	_sheet=Control.new()
+	_sheet.mouse_filter=Control.MOUSE_FILTER_STOP
+	_box(_preview,Rect2(12,169,396,766),_sheet)
+	_panel(Rect2(0,0,396,766),_sheet)
+	_title=_label("",Rect2(55,13,286,50),_sheet,43)
+	_button("×",Rect2(338,14,43,42),_sheet,"cream",func(): close_preview(),26)
+	_preview_note=_label("",Rect2(55,65,286,27),_sheet,17,INK_SOFT)
+	_panel(Rect2(16,318,364,216),_sheet)
 	var names:=["↑","←","↓","→"]
 	var dirs: Array[Vector2]=[Vector2.UP,Vector2.LEFT,Vector2.DOWN,Vector2.RIGHT]
 	for j in range(4):
-		var b:=_button(names[j],Rect2(80+57*j,479,50,45),sheet,"cream",try_direction.bind(dirs[j]),26)
+		var b:=_button(names[j],Rect2(80+57*j,479,50,45),_sheet,"cream",try_direction.bind(dirs[j]),26)
 		b.accessibility_name=["Test up","Test left","Test down","Test right"][j]
-	_label("Swipe or tap an arrow to test the run",Rect2(14,539,368,31),sheet,16,INK_SOFT)
-	_balance=_label("",Rect2(15,574,366,37),sheet,19)
-	_message=_label("",Rect2(15,612,366,42),sheet,17,INK_SOFT)
-	_button("Cancel",Rect2(24,673,139,55),sheet,"cream",func(): close_preview(),22)
-	_confirm=_button("",Rect2(177,673,195,55),sheet,"red",_confirm_purchase,22)
-	_refresh_preview()
-	if not reduced:
-		sheet.position.y+=20.
-		sheet.modulate.a=0.
-		var tween:=sheet.create_tween().set_parallel()
-		tween.tween_property(sheet,"position:y",169.,.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		tween.tween_property(sheet,"modulate:a",1.,.20)
+		b.disabled=true
+		_lane_buttons.append(b)
+	_label("Swipe or tap an arrow to test the run",Rect2(14,539,368,31),_sheet,16,INK_SOFT)
+	_balance=_label("",Rect2(15,574,366,37),_sheet,19)
+	_message=_label("",Rect2(15,612,366,42),_sheet,17,INK_SOFT)
+	_button("Cancel",Rect2(24,673,139,55),_sheet,"cream",func(): close_preview(),22)
+	_confirm=_button("",Rect2(177,673,195,55),_sheet,"red",_confirm_purchase,22)
+
+func _load_preview(request: int,id: String) -> void:
+	_preview_note.text="Preparing 3D preview…"
+	# process_frame fires before drawing, so let the sheet paint before 3D work.
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if request!=_preview_request: return
+	if _turn.is_empty():
+		_turn=_make_stage(Rect2(86,96,223,217),_sheet,false)
+	_set_stage_actor(_turn,id,false)
+	_show_portrait()
+	await get_tree().process_frame
+	if request!=_preview_request: return
+	if _lane.is_empty():
+		_lane=_make_stage(Rect2(24,324,348,155),_sheet,true)
+		_lane_region=_lane.view
+		_lane_region.mouse_filter=Control.MOUSE_FILTER_STOP
+		_lane_region.gui_input.connect(_drag_lane)
+	if not _lane_ready:
+		_set_stage_actor(_lane,id,true)
+		_show_lane()
+	_preview_note.text="Character preview"
+
+func _show_portrait() -> void:
+	_turn.actor.position.y=.49 if _turn.pearl else 0.
+	_turn.view.show()
+	_turn.viewport.render_target_update_mode=SubViewport.UPDATE_ONCE if reduced or _turn.pearl else SubViewport.UPDATE_WHEN_VISIBLE
+
+func _show_lane() -> void:
+	_build_lane(Vector2.RIGHT)
+	_reset_actor(Vector2.RIGHT)
+	_lane.view.show()
+	_lane.viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
+	_lane_ready=true
+	for b in _lane_buttons: b.disabled=false
 
 func _refresh_preview() -> void:
 	if not is_instance_valid(_confirm): return
@@ -329,7 +390,7 @@ func _refresh_preview() -> void:
 	_confirm.disabled=_busy or eq or short>0
 
 func _confirm_purchase() -> void:
-	if _busy or not is_instance_valid(_preview) or _confirm.disabled: return
+	if _busy or not is_instance_valid(_preview) or not _preview.visible or _confirm.disabled: return
 	_previous_cash=_cash()
 	_busy=true
 	_refresh_preview()
@@ -348,65 +409,84 @@ func resolve_purchase(error: int) -> void:
 		_message.text="Couldn’t save. No coins were spent."
 
 func _reward_fx() -> void:
-	if reduced or _turn.is_empty(): return
+	if reduced or _turn.is_empty() or _turn.id!=_active_id: return
 	if is_instance_valid(_balance) and _previous_cash>_cash():
 		var balance:=_balance
-		var count:=balance.create_tween()
-		count.tween_method(func(amount: float): balance.text="Wallet  ★ %s" % _amount(roundi(amount)),float(_previous_cash),float(_cash()),.32)
+		if _balance_tween: _balance_tween.kill()
+		_balance_tween=balance.create_tween()
+		_balance_tween.tween_method(func(amount: float): balance.text="Wallet  ★ %s" % _amount(roundi(amount)),float(_previous_cash),float(_cash()),.32)
 	var actor: Node3D=_turn.actor
 	var original_y:=actor.position.y
-	var bounce:=actor.create_tween()
-	bounce.tween_property(actor,"position:y",original_y+.29,.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	bounce.tween_property(actor,"position:y",original_y,.21).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	if _reward_bounce: _reward_bounce.kill()
+	_reward_bounce=actor.create_tween()
+	_turn.viewport.render_target_update_mode=SubViewport.UPDATE_WHEN_VISIBLE
+	_reward_bounce.tween_property(actor,"position:y",original_y+.29,.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_reward_bounce.tween_property(actor,"position:y",original_y,.21).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	if _turn.pearl:
+		_reward_bounce.tween_callback(func(): _turn.viewport.render_target_update_mode=SubViewport.UPDATE_ONCE)
 	for i in range(3):
 		var star:=_label("✦",Rect2(316.+i*13.,43,29,34),_preview,23,Color("#e69f19"))
+		_reward_stars.append(star)
 		var tween:=star.create_tween().set_parallel()
 		tween.tween_property(star,"position",Vector2(210.+13.*i,359.+8.*i),.37+.035*i).set_trans(Tween.TRANS_CUBIC)
 		tween.tween_property(star,"modulate:a",0.,.20).set_delay(.25)
-		tween.chain().tween_callback(star.queue_free)
+		tween.chain().tween_callback(func():
+			_reward_stars.erase(star)
+			star.queue_free())
 
 func close_preview() -> bool:
-	if not is_instance_valid(_preview): return false
+	if not is_instance_valid(_preview) or not _preview.visible: return false
 	if _busy: return true
+	_preview_request+=1
+	if _lane_tween: _lane_tween.kill()
+	if _reward_bounce: _reward_bounce.kill()
+	if _balance_tween: _balance_tween.kill()
+	for star in _reward_stars:
+		star.hide()
+		star.queue_free()
+	_reward_stars.clear()
 	_preview.hide()
-	_preview.queue_free()
-	_preview=null
-	_lane={}
-	_turn={}
-	_lanes.clear()
+	for stage in [_turn,_lane]:
+		if stage.is_empty(): continue
+		stage.view.hide()
+		stage.viewport.render_target_update_mode=SubViewport.UPDATE_DISABLED
+	for b in _lane_buttons: b.disabled=true
+	_lane_ready=false
 	_runner_path=false
 	_dragging=false
 	preview_closed.emit()
 	return true
 
 func _build_lane(direction: Vector2) -> void:
-	for tile in _lanes:
-		tile.hide()
-		tile.queue_free()
-	_lanes.clear()
+	if _lanes.is_empty():
+		var box_mesh:=BoxMesh.new()
+		box_mesh.size=Vector3(.84,.10,.84)
+		for i in range(3):
+			var tile:=MeshInstance3D.new()
+			tile.mesh=box_mesh
+			var tile_mat:=ShaderMaterial.new()
+			tile_mat.shader=TILE_SHADER
+			tile.material_override=tile_mat
+			_lane.world.add_child(tile)
+			_lanes.append(tile)
 	for i in range(3):
-		var tile:=MeshInstance3D.new()
-		var b:=BoxMesh.new()
-		b.size=Vector3(.84,.10,.84)
-		tile.mesh=b
-		var tile_mat:=ShaderMaterial.new()
-		tile_mat.shader=TILE_SHADER
-		tile_mat.set_shader_parameter("paint_tint",Vector3(paint.r,paint.g,paint.b))
-		tile_mat.set_shader_parameter("filled",1. if i==0 else 0.)
-		tile.material_override=tile_mat
-		_lane.world.add_child(tile)
+		var tile:=_lanes[i]
+		tile.material_override.set_shader_parameter("paint_tint",Vector3(paint.r,paint.g,paint.b))
+		tile.material_override.set_shader_parameter("filled",1. if i==0 else 0.)
 		tile.position=Vector3(direction.x,0.0,direction.y)*float(i-1)*.91
-		_lanes.append(tile)
 
 func _reset_actor(dir: Vector2) -> void:
 	var actor: Node3D=_lane.actor
 	var y:=.40 if _lane.pearl else .055
 	actor.position=Vector3(-dir.x*.91,y,-dir.y*.91)
 	_lane.shadow.position=Vector3(actor.position.x,.056,actor.position.z)
-	if not _lane.pearl: actor.face(dir,true)
+	if _lane.pearl: actor.quaternion=Quaternion.IDENTITY
+	else:
+		actor.face(dir,true)
+		actor.idle(0.,reduced)
 
 func try_direction(direction: Vector2) -> void:
-	if _lane.is_empty() or _runner_path: return
+	if not _lane_ready or _runner_path: return
 	_build_lane(direction)
 	_reset_actor(direction)
 	_runner_path=true
@@ -427,10 +507,11 @@ func try_direction(direction: Vector2) -> void:
 				_lanes[i].material_override.set_shader_parameter("filled",1.)
 	if reduced: runner.call(1.)
 	else:
-		var tw:=actor.create_tween()
-		tw.tween_method(runner,0.,1.,.79).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		await tw.finished
-	if not is_instance_valid(_preview) or not is_instance_valid(actor): return
+		_lane.viewport.render_target_update_mode=SubViewport.UPDATE_WHEN_VISIBLE
+		_lane_tween=actor.create_tween()
+		_lane_tween.tween_method(runner,0.,1.,.79).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		await _lane_tween.finished
+	_lane.viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
 	_runner_path=false
 	if not _lane.pearl: actor.idle(0.,reduced)
 
@@ -455,7 +536,7 @@ func _end_drag(at: Vector2) -> void:
 	try_direction(Vector2(signf(d.x),0.) if absf(d.x)>absf(d.y) else Vector2(0.,signf(d.y)))
 
 func _input(e: InputEvent) -> void:
-	if not is_instance_valid(_preview) or not is_visible_in_tree(): return
+	if not is_instance_valid(_preview) or not _preview.is_visible_in_tree(): return
 	if e is InputEventKey and e.pressed and not e.echo:
 		var dirs: Dictionary={KEY_UP:Vector2.UP,KEY_LEFT:Vector2.LEFT,KEY_DOWN:Vector2.DOWN,KEY_RIGHT:Vector2.RIGHT,KEY_W:Vector2.UP,KEY_A:Vector2.LEFT,KEY_S:Vector2.DOWN,KEY_D:Vector2.RIGHT}
 		if dirs.has(e.keycode):
@@ -463,8 +544,19 @@ func _input(e: InputEvent) -> void:
 			try_direction(dirs[e.keycode])
 
 func _process(delta: float) -> void:
-	if not is_instance_valid(_preview) or not is_visible_in_tree() or reduced: return
+	if not is_visible_in_tree(): return
+	if not is_instance_valid(_preview) or not _preview.visible:
+		if not _portrait_queue.is_empty():
+			var item: Dictionary=_portrait_queue.pop_front()
+			if is_instance_valid(item.card):
+				var tray:=_make_stage(Rect2(12,6,171,166),item.card,false)
+				item.card.move_child(tray.view,1)
+				_set_stage_actor(tray,item.id,false)
+				tray.viewport.render_target_update_mode=SubViewport.UPDATE_ONCE
+		return
+	if reduced: return
 	_time+=delta
-	if not _turn.is_empty() and not _turn.pearl:
+	if not _turn.is_empty() and _turn.id==_active_id and not _turn.pearl:
 		_turn.actor.idle(_time,false)
-		_turn.actor.face(Vector2(sin(_time*.66)*.45,1.),false)
+		# The sine is already smooth; don't create a new tween every frame.
+		_turn.actor.face(Vector2(sin(_time*.66)*.45,1.),true)

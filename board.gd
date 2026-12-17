@@ -6,6 +6,9 @@ var mechanics_visual: Node3D
 var sv: SubViewport
 var space: Node3D
 var camera: Camera3D
+var _wide_board := false
+var _board_width := 0.
+var _projected_height := 0.
 var ball: MeshInstance3D
 var trail_shadow: MeshInstance3D
 var origin := Vector2.ZERO
@@ -77,9 +80,16 @@ func _ready() -> void:
 
 func _fit() -> void:
 	if is_instance_valid(sv):
-		sv.size = Vector2i(maxi(2,roundi(size.x*1.4)),maxi(2,roundi(size.y*1.4)))
+		var ratio:=minf(1.20,sqrt(1100000./maxf(1.,size.x*size.y))) if _wide_board else 1.4
+		sv.size = Vector2i(maxi(2,roundi(size.x*ratio)),maxi(2,roundi(size.y*ratio)))
+		if _wide_board and is_instance_valid(camera):
+			camera.size = _landscape_camera_span()
+
+func _landscape_camera_span() -> float:
+	return maxf(_board_width*size.y/maxf(1.,size.x-34.),_projected_height/.94)
 
 func build(cells: Array, pads: Array, active: int, coat: Variant, contrast: bool, mode := "game", walls: Array = [], paint_color: Color = RASPBERRY, rainbow := false, appearance := "pearl") -> void:
+	_wide_board=mode=="desktop"
 	_cancel_runner_animation()
 	runner=null
 	_speck_meshes.clear()
@@ -240,10 +250,13 @@ func build(cells: Array, pads: Array, active: int, coat: Variant, contrast: bool
 		var tilt:=atan2(5.2,11.68)
 		var projected_height:=depth*cos(tilt)+.86*sin(tilt)
 		var desired_width:=clampf(size.x-10.,1.,369.)
-		camera.size = maxf(wide*size.y/desired_width,projected_height/.94)
+		_board_width=wide
+		_projected_height=projected_height
+		camera.size = _landscape_camera_span() if _wide_board else maxf(wide*size.y/desired_width,projected_height/.94)
 		camera.position = Vector3(0,11.7,5.2)
 	space.add_child(camera)
 	camera.look_at(Vector3(0,0.02,0),Vector3.UP)
+	if _wide_board: _fit()
 	set_character(appearance)
 
 func _sync_visibility() -> void:

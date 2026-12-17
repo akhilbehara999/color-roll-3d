@@ -143,11 +143,11 @@ func _update_plate() -> void:
 	# Parent draws the quiet base gradient; its child draws the art directly
 	# above the base. Normal scenery is in front through the effect pass below.
 	_base.texture = _gradient
-	_base.visible = _layout in ["game","preview"]
+	_base.visible = _layout in ["game","preview","desktop"]
 	_plate.texture = texture
 	_plate_material.set_shader_parameter("scenery",texture)
 	_plate_material.set_shader_parameter("scenery_aspect",float(texture.get_width())/maxf(1.0,texture.get_height()))
-	_plate_material.set_shader_parameter("layout_mode", 0.0 if _layout == "game" else (1.0 if _layout == "preview" else 2.0))
+	_plate_material.set_shader_parameter("layout_mode", 0.0 if _layout == "game" else (1.0 if _layout == "preview" else (3.0 if _layout == "desktop" else 2.0)))
 	_plate_material.set_shader_parameter("focus_y", 0.42 if _id != "india" else 0.47)
 	_plate_material.set_shader_parameter("scene_kind", float(["jungle","space","ocean","rainbow","india"].find(_id)))
 	_plate_material.set_shader_parameter("motion_amount",0.0 if _reduced else (.67 if _low else 1.0))
@@ -162,7 +162,7 @@ func _update_layout() -> void:
 	queue_redraw()
 
 func _draw() -> void:
-	if _gradient == null or size.x < 1.0:
+	if _gradient == null or size.x < 1.0 or _layout=="desktop":
 		return
 	var s := size.x / 420.0
 	_height = size.y / s

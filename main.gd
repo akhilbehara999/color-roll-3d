@@ -1,4 +1,12 @@
 extends Control
+const DesktopLayout = preload("res://desktop_layout.gd")
+const DESKTOP_ART = preload("res://assets/ak-cream-background.png")
+var desktop := false
+var desktop_backdrop: Control
+var desktop_back: Control
+var desktop_pause: Control
+var desktop_shades: Array[Control]=[]
+
 const HomeMotion = preload("res://home_motion.gd")
 const BackgroundShop = preload("res://background_shop.gd")
 const SCENERY_SOURCE := "res://background_scene.gd"
@@ -135,6 +143,10 @@ var mechanics := {}
 var trap_chips: Array[Button] = []
 
 func _ready() -> void:
+	desktop=DesktopLayout.enabled()
+	if desktop:
+		DesktopLayout.configure(get_window())
+		get_viewport().size_changed.connect(_layout_desktop)
 	Engine.max_fps=60
 	if OS.has_feature("mobile"):
 		var physical:=int(OS.get_memory_info().get("physical",0))
@@ -355,7 +367,7 @@ func _protect_board_scenery() -> void:
 			if first: extent=Rect2(point,Vector2.ZERO);first=false
 			else: extent=extent.expand(point)
 	var margin:=extent.grow(9.)
-	background_view.set_safe_rect(Rect2(margin.position/Vector2(420,960),margin.size/Vector2(420,960)))
+	background_view.set_safe_rect(Rect2((margin.position-background_view.position)/background_view.size,margin.size/background_view.size))
 
 func _background_victory() -> void:
 	if is_instance_valid(background_view): background_view.victory()
@@ -464,6 +476,30 @@ func _fill(left: float,top: float,w: float,h: float,target: Control) -> void:
 	target.position = Vector2(left,top)
 	target.size = Vector2(w,h)
 
+func _layout_desktop() -> void:
+	if not desktop or not is_instance_valid(stage): return
+	var view:=get_viewport().get_visible_rect().size
+	var area:=DesktopLayout.bounds(view)
+	stage.position.x=-area.position.x
+	if is_instance_valid(desktop_backdrop):
+		_fill(area.position.x,0.,area.size.x,area.size.y,desktop_backdrop)
+	for i in range(desktop_shades.size()-1,-1,-1):
+		var shade:=desktop_shades[i]
+		if not is_instance_valid(shade):
+			desktop_shades.remove_at(i)
+		else: _fill(area.position.x,0.,area.size.x,area.size.y,shade)
+	if screen!="game" or not is_instance_valid(board_view): return
+	var play:=DesktopLayout.play_area(view,not levels[last_level].get("traps",[]).is_empty())
+	_fill(play.position.x,play.position.y,play.size.x,play.size.y,board_view)
+	if is_instance_valid(desktop_back): desktop_back.position.x=area.position.x+25.
+	if is_instance_valid(desktop_pause): desktop_pause.position.x=area.end.x-81.
+	_protect_board_scenery()
+
+func _desktop_shade(shade: Control) -> void:
+	if not desktop: return
+	desktop_shades.append(shade)
+	_layout_desktop()
+
 func _new_scene(name: String) -> void:
 	scene_revision+=1
 	celebrating=false
@@ -503,6 +539,17 @@ func _new_scene(name: String) -> void:
 	back.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
 	back.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	_fill(0,0,420,960,back);stage.add_child(back)
+	if desktop:
+		desktop_backdrop=null
+		desktop_back=null
+		desktop_pause=null
+		desktop_shades.clear()
+		desktop_backdrop=_mount_background(stage,wallet.active_background(),"desktop")
+		if not is_instance_valid(desktop_backdrop):
+			desktop_backdrop=_art(DESKTOP_ART,Rect2(0,0,420,960))
+		stage.move_child(desktop_backdrop,0)
+		if name=="game": back.hide()
+		_layout_desktop()
 	if not config.reduced:
 		stage.modulate.a=0.68
 		create_tween().tween_property(stage,"modulate:a",1.0,0.14).set_trans(Tween.TRANS_SINE)
@@ -681,7 +728,12 @@ func start_level(index: int,resume: bool = false) -> void:
 	var old_image: ImageTexture
 	if show_intro and DisplayServer.get_name()!="headless" and is_instance_valid(stage):
 		var frame:=get_viewport().get_texture().get_image()
-		if not frame.is_empty(): old_image=ImageTexture.create_from_image(frame)
+		if not frame.is_empty():
+			if desktop:
+				var view:=get_viewport().get_visible_rect().size
+				var width:=mini(frame.get_width(),roundi(frame.get_width()*420./maxf(420.,view.x)))
+				frame=frame.get_region(Rect2i((frame.get_width()-width)/2,0,width,frame.get_height()))
+			old_image=ImageTexture.create_from_image(frame)
 	var existing: Dictionary=config.run
 	var archived: Variant=config.get("frontier_run",{})
 	if _completed(destination) and int(existing.get("level",-1))==_played() and not _all_cleared():
@@ -751,6 +803,13 @@ func _begin_chapter(chapter: int,previous: ImageTexture) -> void:
 	cover.cue.connect(_chapter_cue)
 	cover.finished.connect(_finish_chapter.bind(chapter,cover))
 	stage.add_child(cover)
+	if desktop:
+		var curtain:=ColorRect.new()
+		curtain.color=CREAM
+		curtain.show_behind_parent=true
+		curtain.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		cover.add_child(curtain)
+		_desktop_shade(curtain)
 	_mount_background(cover,wallet.active_background(),"chapter")
 
 func _chapter_cue(what: String) -> void:
@@ -782,33 +841,43 @@ func _wait_chapter() -> void:
 func _show_game() -> void:
 	_new_scene("game")
 	var lvl: Dictionary=levels[last_level]
-	var background:=_art(PLAY_HARD if last_level==20 else PLAY_ART,Rect2(0,0,420,960))
-	var skin:=ShaderMaterial.new()
-	skin.shader=preload("res://assets/gameplay-art.gdshader")
-	skin.set_shader_parameter("original_number",last_level in [6,20])
-	skin.set_shader_parameter("original_label",lvl.label=="MEDIUM" or last_level==20)
-	background.material=skin
-	background_view=_mount_background(stage,wallet.active_background(),"game")
-	var themed:=is_instance_valid(background_view)
-	if themed:
-		_panel(Rect2(83,59,254,97),Color("#fff0dd"),26,stage)
-		_label("Level",Rect2(100,83,145,65),47,NAVY,1000)
-	if themed or last_level not in [6,20]:
-		_label("%02d" % (last_level+1),Rect2(240,87,94,67),47 if last_level>=99 else 55,NAVY,1000)
-	if themed or (lvl.label!="MEDIUM" and last_level!=20):
-		var color:=Color("#a95518")
-		var difficulty_size:=18
-		var difficulty_font:=_font(1000)
-		while difficulty_size>11 and difficulty_font.get_string_size(lvl.label,HORIZONTAL_ALIGNMENT_LEFT,-1,difficulty_size).x>108.:
-			difficulty_size-=1
-		_label(lvl.label,Rect2(122,63,111,28),difficulty_size,color,1000)
-		var bars:=1 if lvl.label=="EASY" else 3
-		for i in range(3):
-			var bar:=_panel(Rect2(236+i*13,70,9,13),color if i<bars else Color("#e5bea1"),3,stage)
-			var badge:=bar.get_theme_stylebox("panel") as StyleBoxFlat
-			badge.shadow_size=0
-			badge.set_border_width_all(0)
-	_board(Rect2(17,203,386,612),lvl.cells,lvl.pads,int(run.pos),run.mask,"game",lvl.walls)
+	var themed:=false
+	if desktop:
+		background_view=desktop_backdrop
+		themed=background_view.has_method("set_safe_rect")
+		_panel(Rect2(78,26,264,75),Color("#fff0dd"),22,stage)
+		_label(lvl.label,Rect2(90,30,240,19),14,Color("#a95518"),1000)
+		_label("Level %02d" % (last_level+1),Rect2(83,43,254,57),43,NAVY,1000)
+		var play:=DesktopLayout.play_area(get_viewport().get_visible_rect().size,not lvl.get("traps",[]).is_empty())
+		_board(play,lvl.cells,lvl.pads,int(run.pos),run.mask,"desktop",lvl.walls)
+	else:
+		var background:=_art(PLAY_HARD if last_level==20 else PLAY_ART,Rect2(0,0,420,960))
+		var skin:=ShaderMaterial.new()
+		skin.shader=preload("res://assets/gameplay-art.gdshader")
+		skin.set_shader_parameter("original_number",last_level in [6,20])
+		skin.set_shader_parameter("original_label",lvl.label=="MEDIUM" or last_level==20)
+		background.material=skin
+		background_view=_mount_background(stage,wallet.active_background(),"game")
+		themed=is_instance_valid(background_view)
+		if themed:
+			_panel(Rect2(83,59,254,97),Color("#fff0dd"),26,stage)
+			_label("Level",Rect2(100,83,145,65),47,NAVY,1000)
+		if themed or last_level not in [6,20]:
+			_label("%02d" % (last_level+1),Rect2(240,87,94,67),47 if last_level>=99 else 55,NAVY,1000)
+		if themed or (lvl.label!="MEDIUM" and last_level!=20):
+			var color:=Color("#a95518")
+			var difficulty_size:=18
+			var difficulty_font:=_font(1000)
+			while difficulty_size>11 and difficulty_font.get_string_size(lvl.label,HORIZONTAL_ALIGNMENT_LEFT,-1,difficulty_size).x>108.:
+				difficulty_size-=1
+			_label(lvl.label,Rect2(122,63,111,28),difficulty_size,color,1000)
+			var bars:=1 if lvl.label=="EASY" else 3
+			for i in range(3):
+				var bar:=_panel(Rect2(236+i*13,70,9,13),color if i<bars else Color("#e5bea1"),3,stage)
+				var badge:=bar.get_theme_stylebox("panel") as StyleBoxFlat
+				badge.shadow_size=0
+				badge.set_border_width_all(0)
+		_board(Rect2(17,203,386,612),lvl.cells,lvl.pads,int(run.pos),run.mask,"game",lvl.walls)
 	_protect_board_scenery()
 	var orientation: Variant=run.get("orientation",[])
 	if orientation is Array and orientation.size()==4:
@@ -817,20 +886,24 @@ func _show_game() -> void:
 	var face: Variant=run.get("facing",[])
 	if face is Array and face.size()==2:
 		board_view.set_character_facing(Vector2(float(face[0]),float(face[1])))
-	if themed:
+	if desktop:
+		desktop_back=_icon_button("back","Back to levels",Rect2(16,29,56,56),func(): if not busy: show_levels())
+		desktop_pause=_icon_button("pause","Pause",Rect2(345,29,56,56),pause_game)
+	elif themed:
 		_icon_button("back","Back to levels",Rect2(16,68,59,60),func(): if not busy: show_levels())
 		_icon_button("pause","Pause",Rect2(345,68,59,60),pause_game)
 	else:
 		_art_button(Rect2(16,68,59,60),"Back to levels",func(): if not busy: show_levels())
 		_art_button(Rect2(345,68,59,60),"Pause",pause_game)
 	_build_hearts()
-	var hint_btn:=_btn("Hint",Rect2(112,830,196,72),give_hint,"gold","hint",33)
+	if desktop: heart_tray.position.y=107.
+	var hint_btn:=_btn("Hint",Rect2(112,865.,196,61) if desktop else Rect2(112,830,196,72),give_hint,"gold","hint",33)
 	hint_btn.name="Hint"
 	_refresh_hint_count()
 	var tip:=""
 	if last_level==0 and int(run.moves)==0:
 		tip=("Swipe to roll" if not config.touch_tip_seen else "") if touch_mode else "Use arrow keys or drag"
-	status=_label(tip,Rect2(15,778,390,38),17,Color("#754e43"),750)
+	status=_label(tip,Rect2(-60,826,540,32) if desktop else Rect2(15,778,390,38),17,Color("#754e43"),750)
 	if themed:
 		status.add_theme_color_override("font_color",NAVY)
 		status.add_theme_color_override("font_outline_color",CREAM)
@@ -840,6 +913,7 @@ func _show_game() -> void:
 		board_view.set_mechanics(lvl,run)
 		if not lvl.get("traps",[]).is_empty(): _build_trap_meter()
 		_mechanics_tip()
+	if desktop: _layout_desktop()
 
 func _store_run(use_board:=true) -> void:
 	if run.is_empty(): return
@@ -971,7 +1045,7 @@ func _mechanics_tip() -> void:
 
 func _build_trap_meter() -> void:
 	for i in range(3):
-		var chip:=_btn(["Safe","Warning","Active"][i],Rect2(62+i*100,735,96,40),Callable(),"cream","",17)
+		var chip:=_btn(["Safe","Warning","Active"][i],Rect2(62+i*100,778 if desktop else 735,96,40),Callable(),"cream","",17)
 		chip.mouse_filter=Control.MOUSE_FILTER_IGNORE
 		chip.focus_mode=Control.FOCUS_NONE
 		trap_chips.append(chip)
@@ -1080,6 +1154,7 @@ func _show_heart_failure(on_hit := false) -> void:
 	shade.color=Color("#271b35a8")
 	_fill(0,0,420,960,shade)
 	layer.add_child(shade)
+	_desktop_shade(shade)
 	var card:=Control.new()
 	card.pivot_offset=Vector2(210,480)
 	_fill(0,0,420,960,card)
@@ -1212,6 +1287,7 @@ func pause_game() -> void:
 	tint.color=Color(0.095,0.103,0.17,0.57)
 	tint.mouse_filter=Control.MOUSE_FILTER_STOP
 	_fill(0,0,420,960,tint);layer.add_child(tint)
+	_desktop_shade(tint)
 	_panel(Rect2(49,303,322,363),CREAM,32,layer)
 	_label("Paused",Rect2(66,348,288,65),49,NAVY,1000,layer)
 	_btn("Resume",Rect2(74,421,272,55),resume_game,"red","play",29,layer)
@@ -1368,6 +1444,10 @@ func _next() -> void:
 	advance_busy=false
 
 func _input(e: InputEvent) -> void:
+	if desktop and e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_F11:
+		DesktopLayout.toggle_fullscreen(get_window())
+		get_viewport().set_input_as_handled()
+		return
 	if intro_active or is_instance_valid(finale_view): return
 	if is_instance_valid(chapter_cover):
 		var tapped: bool = (e is InputEventScreenTouch and e.pressed) or (e is InputEventMouseButton and e.pressed and e.button_index==MOUSE_BUTTON_LEFT)

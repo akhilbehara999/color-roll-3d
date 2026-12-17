@@ -40,6 +40,12 @@ void fragment() {
 		float fit_y = min(1.0, scenery_aspect / output_aspect);
 		sample_uv = vec2((uv.x-0.5)*fit_x + 0.5,(uv.y-focus_y)*fit_y+focus_y);
 		mask = mix(0.24, 1.0, mask);
+	} else if (layout_mode > 2.5) {
+		// Windows: keep scenic art at its native aspect and fade behind the board.
+		float fit_x = min(1.0,output_aspect/scenery_aspect);
+		float fit_y = min(1.0,scenery_aspect/output_aspect);
+		sample_uv = vec2((uv.x-0.5)*fit_x+0.5,(uv.y-0.5)*fit_y+0.5);
+		mask = mix(0.08,0.68,mask);
 	} else {
 		float corner = 1.0 - smoothstep(0.11,0.31,min(uv.x,1.0-uv.x));
 		float top = 1.0-smoothstep(0.04,0.18,uv.y);

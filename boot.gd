@@ -1,6 +1,7 @@
 extends Node
 ## The real Godot boot splash is handled by Project Settings before this scene appears.
 ## The studio stays visible while the full game loads underneath on the desktop/mobile renderer.
+const DesktopLayout = preload("res://desktop_layout.gd")
 const Studio = preload("res://revised_studio.gd")
 const GAME_PATH := "res://main.tscn"
 const SAVE_PATH := "user://color-roll-save.json"
@@ -9,6 +10,7 @@ var waiting_for_handoff:=true
 var studio_intro: Node
 
 func _ready() -> void:
+	DesktopLayout.configure(get_window())
 	var args:=OS.get_cmdline_user_args()
 	var direct:=DisplayServer.get_name()=="headless" or args.has("--campaign-video") or args.has("--victory-video") or args.has("--short-screen")
 	for arg in args: direct=direct or arg.begins_with("--motion-qa=") or arg.begins_with("--qa=")
@@ -29,9 +31,16 @@ func _ready() -> void:
 	intro.sound_on=bool(save.get("sound",true))
 	intro.with_skip=not args.has("--intro-video")
 	layer.add_child(intro)
+	if DesktopLayout.enabled():
+		get_viewport().size_changed.connect(_center_intro)
+		_center_intro()
 	intro.handoff.connect(_handoff)
 	intro.ended.connect(_finish)
 	_preload_game.call_deferred()
+
+func _center_intro() -> void:
+	if is_instance_valid(studio_intro):
+		studio_intro.position.x=(get_viewport().get_visible_rect().size.x-420.)*.5
 
 func _open_direct(suppress_intro:=false) -> void:
 	var scene: PackedScene=load(GAME_PATH)
