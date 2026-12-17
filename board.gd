@@ -1,6 +1,8 @@
 extends TextureRect
 const TILE_SHADER = preload("res://assets/tile.gdshader")
 const PEARL_SHADER = preload("res://assets/pearl.gdshader")
+const MechanicsVisual = preload("res://mechanics_visual.gd")
+var mechanics_visual: Node3D
 var sv: SubViewport
 var space: Node3D
 var camera: Camera3D
@@ -33,6 +35,9 @@ var _runner_last_strength := 0.
 var _runner_running := false
 var _runner_idle_clock := 0.
 var _runner_anim: Tween
+var _blocked_reaction: Tween
+var _reaction_anchor := Vector3.ZERO
+var _reaction_scale := Vector3.ONE
 var _speck_meshes: Array[MeshInstance3D] = []
 var _speck_timers := PackedFloat32Array()
 var _speck_material: StandardMaterial3D
@@ -85,6 +90,7 @@ func build(cells: Array, pads: Array, active: int, coat: Variant, contrast: bool
 	_runner_running=false
 	_runner_idle_clock=0.
 	if is_instance_valid(space): space.free()
+	mechanics_visual=null
 	meshes.clear()
 	mats.clear()
 	tile_nodes.clear()
@@ -248,7 +254,7 @@ func _sync_visibility() -> void:
 
 func _process(delta: float) -> void:
 	if not is_instance_valid(runner): return
-	if not _runner_running and not (_runner_anim and _runner_anim.is_running()):
+	if not _runner_running and not (_runner_anim and _runner_anim.is_running()) and not is_instance_valid(_blocked_reaction):
 		_runner_idle_clock+=delta
 		runner.call("idle",_runner_idle_clock,reduced)
 	for i in range(_speck_timers.size()):
@@ -267,6 +273,7 @@ func set_character(id: String) -> void:
 	if not is_instance_valid(ball) or not is_instance_valid(space): return
 	# Re-equipping the same runner keeps its current heading without recreating nodes.
 	if safe==character_id and is_instance_valid(runner): return
+	_clear_blocked_reaction()
 	_cancel_runner_animation()
 	clear_character_particles()
 	if is_instance_valid(runner):
@@ -287,6 +294,47 @@ func set_character(id: String) -> void:
 		_sync_runner_position()
 		ball.hide()
 	_sync_visibility()
+
+# Only the actor's visual pose changes. Cancel before reading ball.position for a move.
+func react_to_blocked_swipe(direction: Vector2i, lost_heart: bool, reduced_motion: bool) -> void:
+	_clear_blocked_reaction()
+	if reduced or reduced_motion or not is_instance_valid(ball) or direction==Vector2i.ZERO: return
+	_cancel_runner_animation()
+	trail_shadow.scale=Vector3.ONE
+	_reaction_anchor=ball.position
+	_reaction_scale=ball.scale
+	var toward:=Vector3(direction.x,0.,direction.y).normalized()
+	var first:=.08 if lost_heart else .11
+	var retreat:=-.105 if lost_heart else -.025
+	_blocked_reaction=create_tween()
+	_blocked_reaction.tween_method(_pose_blocked_reaction.bind(toward,lost_heart),Vector2.ZERO,Vector2(first,1.),.07).set_trans(Tween.TRANS_SINE)
+	_blocked_reaction.tween_method(_pose_blocked_reaction.bind(toward,lost_heart),Vector2(first,1.),Vector2(retreat,.85 if lost_heart else .30),.10 if lost_heart else .06).set_trans(Tween.TRANS_SINE)
+	_blocked_reaction.tween_method(_pose_blocked_reaction.bind(toward,lost_heart),Vector2(retreat,.85 if lost_heart else .30),Vector2.ZERO,.19 if lost_heart else .10).set_trans(Tween.TRANS_SINE)
+	_blocked_reaction.tween_callback(_finish_blocked_reaction)
+
+func _pose_blocked_reaction(pose: Vector2, toward: Vector3, lost_heart: bool) -> void:
+	ball.position=_reaction_anchor+toward*pose.x
+	if is_instance_valid(runner):
+		_sync_runner_position()
+		runner.call("blocked_pose",pose.y,lost_heart)
+	else:
+		var squash: float=pose.y*(.16 if lost_heart else .075)
+		ball.scale=_reaction_scale*Vector3(1.+squash*.5,1.-squash,1.+squash*.5)
+		ball.position.y-=BALL_RADIUS*squash
+	trail_shadow.position=Vector3(ball.position.x,SHADOW_Y,ball.position.z)
+
+func _clear_blocked_reaction() -> void:
+	if not is_instance_valid(_blocked_reaction): return
+	if _blocked_reaction.is_valid(): _blocked_reaction.kill()
+	_finish_blocked_reaction()
+
+func _finish_blocked_reaction() -> void:
+	_blocked_reaction=null
+	ball.position=_reaction_anchor
+	ball.scale=_reaction_scale
+	trail_shadow.position=Vector3(ball.position.x,SHADOW_Y,ball.position.z)
+	_sync_runner_position()
+	if is_instance_valid(runner): runner.call("idle",0.,true)
 
 func get_character_facing() -> Vector2:
 	return _runner_facing
@@ -416,9 +464,41 @@ func point(c: Array, height: float) -> Vector3:
 	return Vector3(float(c[0])-origin.x,height,float(c[1])-origin.y)
 
 func place(c: Array) -> void:
+	_clear_blocked_reaction()
 	ball.position = point(c,BALL_Y)
 	trail_shadow.position = point(c,SHADOW_Y)
 	_sync_runner_position()
+
+# The rules engine owns all mechanics state. This layer only renders it.
+func set_mechanics(level: Dictionary, state: Dictionary) -> void:
+	if not is_instance_valid(space): return
+	if not is_instance_valid(mechanics_visual):
+		if level.get("portals",[]).is_empty() and level.get("gates",[]).is_empty() and level.get("traps",[]).is_empty(): return
+		mechanics_visual=MechanicsVisual.new()
+		space.add_child(mechanics_visual)
+		mechanics_visual.call("build",self,level)
+		mechanics_visual.call("update_state",state,false)
+	else:
+		mechanics_visual.call("update_state",state,not reduced)
+
+func animate_teleport(from_cell: Array, to_cell: Array) -> void:
+	_clear_blocked_reaction()
+	if reduced:
+		place(to_cell)
+		return
+	_cancel_runner_animation()
+	var actor: Node3D=runner if is_instance_valid(runner) else ball
+	var normal:=actor.scale
+	if is_instance_valid(mechanics_visual): mechanics_visual.call("portal_burst",point(from_cell,.21))
+	var fade:=create_tween()
+	fade.tween_property(actor,"scale",normal*Vector3(.37,.64,.37),.09).set_trans(Tween.TRANS_SINE)
+	await fade.finished
+	place(to_cell)
+	if is_instance_valid(mechanics_visual): mechanics_visual.call("portal_burst",point(to_cell,.21))
+	var reveal:=create_tween()
+	reveal.tween_property(actor,"scale",normal,.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	await reveal.finished
+	actor.scale=normal
 
 func paint(i: int, on: bool, animate := true) -> void:
 	if paint_tweens.has(i): paint_tweens[i].kill()
@@ -465,6 +545,7 @@ func _lay_travel_paint(travel: float) -> void:
 
 func roll_path(cells: Array, on_cross: Callable, final_slow := false) -> void:
 	if cells.is_empty(): return
+	_clear_blocked_reaction()
 	var from := ball.position
 	var target := point(cells[-1],BALL_Y)
 	var shift := target-from
@@ -508,6 +589,7 @@ func roll_path(cells: Array, on_cross: Callable, final_slow := false) -> void:
 	_rolling_paint.clear()
 
 func roll(c: Array, seconds: float) -> void:
+	_clear_blocked_reaction()
 	var dest := point(c,BALL_Y)
 	var from := ball.position
 	var shift:=dest-from
@@ -620,6 +702,7 @@ func _ripple_tile(t: float, i: int, resting: int) -> void:
 		_sync_runner_position()
 
 func retract() -> void:
+	_clear_blocked_reaction()
 	if reduced: return
 	_cancel_runner_animation()
 	clear_character_particles()
@@ -639,6 +722,7 @@ func retract() -> void:
 	await tw.finished
 
 func assemble(start: int, landed: Callable) -> void:
+	_clear_blocked_reaction()
 	if reduced: return
 	var tw:=create_tween().set_parallel()
 	assembly_tween=tw

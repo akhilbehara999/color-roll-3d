@@ -605,6 +605,49 @@ func idle(clock: float,reduced:=false) -> void:
 	_secondary(clock*4.,.37)
 	_blink(.10+smoothstep(0.,.14,absf(fposmod(clock+2.7,3.7)-1.0))*.90)
 
+# The board controls the short impulse; joint poses never change character facing.
+func blocked_pose(strength: float,lost_heart: bool) -> void:
+	idle(0.,true)
+	if not is_instance_valid(body_root): return
+	var t:=clampf(strength,0.,1.)
+	if not lost_heart:
+		torso.rotation.x=-.15*t
+		head.rotation.x=-.15*t
+		arms[0].rotation.x-=.36*t
+		arms[1].rotation.x-=.36*t
+	else:
+		match avatar_id:
+			"kai": # Guard up, then settle.
+				torso.rotation.x=-.28*t
+				arms[0].rotation.x-=1.03*t
+				arms[1].rotation.x-=1.03*t
+				elbows[0].rotation.x-=.52*t
+				elbows[1].rotation.x-=.52*t
+			"nova": # Turn away and shield with one arm.
+				torso.rotation.y=.33*t
+				head.rotation.z=.29*t
+				arms[0].rotation.x-=1.14*t
+				arms[0].rotation.z-=.34*t
+			"pip": # Springy antenna recoil and wide arms.
+				head.rotation.x=-.34*t
+				arms[0].rotation.z-=.64*t
+				arms[1].rotation.z+=.64*t
+				_secondary(1.,t)
+			"bolt": # Brief mechanical lock-up.
+				torso.rotation.x=-.20*t
+				head.rotation.y=.30*t
+				arms[0].rotation.x-=.94*t
+				arms[1].rotation.x-=.70*t
+				elbows[1].rotation.x-=.72*t
+			"moss": # Duck into the hood.
+				torso.position.y-=.05*t
+				torso.rotation.x=.26*t
+				head.rotation.x=.30*t
+				arms[0].rotation.x-=.60*t
+				arms[1].rotation.x-=.60*t
+		_blink(1.-.77*t)
+	_sync_skin()
+
 func celebrate(progress: float,reduced:=false) -> void:
 	idle(0.,true)
 	if not is_instance_valid(body_root): return

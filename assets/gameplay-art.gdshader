@@ -12,5 +12,6 @@ void fragment() {
  float live=rect(UV,vec2(.020,.247),vec2(.980,.833),vec2(.06,.034));
  if (!original_number) live=max(live,rect(UV,vec2(.586,.097),vec2(.758,.150),vec2(.020,.018)));
  if (!original_label) live=max(live,rect(UV,vec2(.344,.068),vec2(.652,.090),vec2(.034,.006)));
+ live=max(live,rect(UV,vec2(.0,.862),vec2(1.,.978),vec2(.015,.030)));
  COLOR=vec4(mix(src,cream,live),1.);
 }

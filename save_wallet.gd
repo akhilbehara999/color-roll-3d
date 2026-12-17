@@ -13,15 +13,19 @@ const PRICES := {
 const CHARACTER_PRICES := {
 	"pearl": 0, "kai": 400, "nova": 400, "pip": 600, "bolt": 800, "moss": 1000,
 }
+const BACKGROUND_PRICES := {
+	"classic": 0, "jungle": 400, "space": 400, "ocean": 400, "rainbow": 400, "india": 400,
+}
 const WALLET_VERSION := 1
 const LEGACY_LEVELS := 24
 const DEFAULTS := {
 	"sound": true, "vibration": true, "reduced": false, "contrast": false,
-	"music": true, "touch_tip_seen": false, "best": {}, "completed": {}, "run": {},
+	"music": true, "ambience": true, "touch_tip_seen": false, "best": {}, "completed": {}, "run": {},
 	"layout_rev": 3, "wallet_version": 0, "coins": 0, "hint_uses": 0,
 	"paint_owned": {"raspberry": true}, "equipped_paint": "raspberry",
 	"last_payout": {}, "campaign_500_rewarded": false,
 	"ownedCharacterIds": ["pearl"], "equippedCharacterId": "pearl", "store_tab": "paints",
+	"ownedBackgroundIds": ["classic"], "equippedBackgroundId": "classic",
 }
 # Keep this Dictionary's identity so the settings and the UI share one save.
 var data: Dictionary = DEFAULTS.duplicate(true)
@@ -75,7 +79,12 @@ func load_save(path := SAVE_PATH, persistent := true) -> Error:
 
 	if not candidate.ownedCharacterIds.has("pearl"):
 		candidate.ownedCharacterIds.append("pearl")
-	if candidate.store_tab not in ["paints", "characters"]:
+	if not candidate.ownedBackgroundIds.has("classic"):
+		candidate.ownedBackgroundIds.append("classic")
+	var selected_background := str(candidate.equippedBackgroundId)
+	if not BACKGROUND_PRICES.has(selected_background) or not candidate.ownedBackgroundIds.has(selected_background):
+		candidate.equippedBackgroundId = "classic"
+	if candidate.store_tab not in ["paints", "characters", "backgrounds"]:
 		candidate.store_tab = "paints"
 
 	if int(candidate.wallet_version) < WALLET_VERSION:
@@ -201,6 +210,34 @@ func equip_character(id: String) -> Error:
 	var next := data.duplicate(true)
 	next.equippedCharacterId = id
 	return _commit(next)
+
+func active_background() -> String:
+	var id := str(data.equippedBackgroundId)
+	return id if owns_background(id) else "classic"
+
+func owns_background(id: String) -> bool:
+	return id == "classic" or (BACKGROUND_PRICES.has(id) and data.ownedBackgroundIds.has(id))
+
+func buy_background(id: String) -> bool:
+	if not BACKGROUND_PRICES.has(id) or owns_background(id):
+		return false
+	var cost := int(BACKGROUND_PRICES[id])
+	if balance() < cost:
+		return false
+	var next := data.duplicate(true)
+	next.coins = balance() - cost
+	next.ownedBackgroundIds.append(id)
+	next.equippedBackgroundId = id
+	return _commit(next) == OK
+
+func equip_background(id: String) -> bool:
+	if not owns_background(id):
+		return false
+	if data.equippedBackgroundId == id:
+		return true
+	var next := data.duplicate(true)
+	next.equippedBackgroundId = id
+	return _commit(next) == OK
 
 func buy_hint() -> Error:
 	if balance() < HINT_PRICE:
