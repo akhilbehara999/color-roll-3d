@@ -3,7 +3,7 @@
   <h1>Color Roll 3D</h1>
   <p><strong>Swipe a marble. Paint every tile. Figure out where to stop.</strong></p>
   <p>An offline 3D puzzle game by Ak Games for Android and Windows.</p>
-  <p><a href="https://github.com/akhilbehara999/color-roll-3d/releases/download/v1.4.0/Color-Roll-3D-1.4.0-arm64.apk"><strong>Download Android APK · ARM64</strong></a> · <a href="https://github.com/akhilbehara999/color-roll-3d/releases/download/v1.4.0/Color-Roll-3D-1.4.0-Windows-x64.exe"><strong>Download Windows · x64</strong></a> · <a href="https://github.com/akhilbehara999/color-roll-3d/releases">Release notes</a></p>
+  <p><a href="https://github.com/akhilbehara999/color-roll-3d/releases/download/v1.4.0/Color-Roll-3D-1.4.0-arm64.apk"><strong>Download Android APK · ARM64</strong></a> · <a href="https://github.com/akhilbehara999/color-roll-3d/releases/download/v1.4.1/Color-Roll-3D-1.4.1-Windows-x64.exe"><strong>Download Windows · x64</strong></a> · <a href="https://github.com/akhilbehara999/color-roll-3d/releases">Release notes</a></p>
 </div>
 
 ## The game
@@ -11,6 +11,11 @@
 Swipe up, right, down or left. The pearl marble rolls until a wall, edge or cutout stops it. Turquoise rings are stop pads: the marble stops on them every time it enters, even after that square is painted. Every crossed square takes on your equipped paint, and already painted squares stay open. Paint the whole board to see the golden victory ripple travel from the final tile across the tray.
 
 There are **500 puzzles across 84 chapters**. Each attempt has three hearts and no timer or swipe limit. On a blocked swipe you get a warning; repeating that same blocked direction loses a heart. A successful move resets the warning. Restart is free.
+
+## What's new in v1.4.1
+
+- Closing the Windows game now asks whether to keep playing or exit.
+- Android Back confirmation is implemented in the source. The latest signed Android download remains v1.4.0.
 
 ## What's new in v1.4.0
 
