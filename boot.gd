@@ -38,6 +38,14 @@ func _ready() -> void:
 	intro.ended.connect(_finish)
 	_preload_game.call_deferred()
 
+func _notification(what: int) -> void:
+	if not is_instance_valid(game) and what in [NOTIFICATION_WM_GO_BACK_REQUEST, NOTIFICATION_WM_CLOSE_REQUEST]:
+		_show_exit_after_boot.call_deferred()
+
+func _show_exit_after_boot() -> void:
+	if not is_instance_valid(game): _finish()
+	game.call("_show_exit_confirmation")
+
 func _center_intro() -> void:
 	if is_instance_valid(studio_intro):
 		studio_intro.position.x=(get_viewport().get_visible_rect().size.x-420.)*.5

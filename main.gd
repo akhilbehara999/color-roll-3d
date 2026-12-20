@@ -57,6 +57,7 @@ const HINT_PRICE := 500
 const ICONS := {
 	"music":"<path d='M9 17V5l12-2v12M9 8l12-2'/><ellipse cx='6' cy='17.5' rx='3' ry='2.5' fill='currentColor'/><ellipse cx='18' cy='15.5' rx='3' ry='2.5' fill='currentColor'/>",
 	"back":"<path d='m15 4-8 8 8 8'/>",
+	"exit":"<path d='M10 4H5v16h5m2-8h9m-4-4 4 4-4 4'/>",
 	"pause":"<path d='M8 4v16m8-16v16'/>",
 	"play":"<path fill='currentColor' stroke-width='1' d='M6.5 3.5 20 12 6.5 20.5z'/>",
 	"undo":"<path d='M9 5 3 10l6 4M3 10h11a6 6 0 0 1 0 12h-3'/>",
@@ -83,6 +84,9 @@ var heart_damage: ColorRect
 var heart_damage_tween: Tween
 var status: Label
 var layer: Control
+var exit_layer: CanvasLayer
+var exit_previous_focus: Control
+var leaving_game := false
 var screen := ""
 var back_screen := "home"
 var last_level := 0
@@ -386,13 +390,71 @@ func _notification(what: int) -> void:
 		if is_instance_valid(background_store): background_store.set_focused(background_focused)
 		for view in focus_scenery:
 			if is_instance_valid(view): view.set_focused(background_focused)
-	if what==NOTIFICATION_WM_CLOSE_REQUEST: _quit_clean.call_deferred()
-	if what==NOTIFICATION_WM_GO_BACK_REQUEST:
-		if is_instance_valid(chapter_cover): chapter_cover.finish()
-		elif screen=="store": _leave_store()
-		elif screen in ["levels","settings"]: show_home()
+	if what==NOTIFICATION_WM_CLOSE_REQUEST: _show_exit_confirmation.call_deferred()
+	if what==NOTIFICATION_WM_GO_BACK_REQUEST: _handle_exit_back.call_deferred()
+
+func _handle_exit_back() -> void:
+	if leaving_game: return
+	if is_instance_valid(exit_layer): _dismiss_exit_confirmation()
+	else: _show_exit_confirmation()
+
+func _show_exit_confirmation() -> void:
+	if leaving_game or is_instance_valid(exit_layer): return
+	finger=-1
+	exit_previous_focus=get_viewport().gui_get_focus_owner()
+	exit_layer=CanvasLayer.new()
+	exit_layer.name="ExitConfirmation"
+	exit_layer.layer=100
+	add_child(exit_layer)
+	var dim:=ColorRect.new()
+	dim.color=Color("#111932a6")
+	dim.mouse_filter=Control.MOUSE_FILTER_STOP
+	exit_layer.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var card:=Control.new()
+	card.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	dim.add_child(card)
+	card.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	card.offset_left=-181.0
+	card.offset_right=181.0
+	card.offset_top=-126.0
+	card.offset_bottom=126.0
+	card.pivot_offset=Vector2(181,126)
+	_panel(Rect2(0,0,362,252),CREAM,32,card)
+	_panel(Rect2(155,19,52,52),HONEY,20,card)
+	var emblem:=TextureRect.new()
+	emblem.texture=_icon("exit",NAVY)
+	emblem.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+	emblem.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	emblem.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	card.add_child(emblem)
+	_fill(167,31,28,28,emblem)
+	_label("Exit game?",Rect2(21,76,320,51),40,NAVY,1000,card)
+	_label("Do you want to exit the game?",Rect2(19,128,324,34),20,NAVY,700,card)
+	var keep:=_btn("Keep playing",Rect2(23,177,160,54),_dismiss_exit_confirmation,"selected","",20,card)
+	keep.name="KeepPlaying"
+	var confirm:=_btn("Exit game",Rect2(194,177,145,54),_quit_clean,"red","",20,card)
+	confirm.name="ConfirmExit"
+	keep.grab_focus()
+	if not config.reduced:
+		dim.modulate.a=0.0
+		card.scale=Vector2.ONE*.94
+		var tween:=dim.create_tween().set_parallel(true)
+		tween.tween_property(dim,"modulate:a",1.0,.15)
+		tween.tween_property(card,"scale",Vector2.ONE,.19).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+func _dismiss_exit_confirmation() -> void:
+	if leaving_game or not is_instance_valid(exit_layer): return
+	exit_layer.hide()
+	exit_layer.queue_free()
+	exit_layer=null
+	if is_instance_valid(exit_previous_focus) and exit_previous_focus.is_visible_in_tree():
+		exit_previous_focus.grab_focus()
+	exit_previous_focus=null
 
 func _quit_clean() -> void:
+	if leaving_game: return
+	leaving_game=true
 	if hint_worker and hint_worker.is_started(): hint_worker.wait_to_finish()
 	if is_instance_valid(soundtrack):
 		soundtrack.stop()
@@ -1444,6 +1506,11 @@ func _next() -> void:
 	advance_busy=false
 
 func _input(e: InputEvent) -> void:
+	if is_instance_valid(exit_layer):
+		if e.is_action_pressed("ui_cancel"):
+			_dismiss_exit_confirmation()
+			get_viewport().set_input_as_handled()
+		return
 	if desktop and e is InputEventKey and e.pressed and not e.echo and e.keycode==KEY_F11:
 		DesktopLayout.toggle_fullscreen(get_window())
 		get_viewport().set_input_as_handled()
