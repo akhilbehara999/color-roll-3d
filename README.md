@@ -3,7 +3,7 @@
   <h1>Color Roll 3D</h1>
   <p><strong>Swipe a marble. Paint every tile. Figure out where to stop.</strong></p>
   <p>An offline 3D puzzle game by Ak Games for Android and Windows.</p>
-  <p><a href="https://github.com/akhilbehara999/color-roll-3d/releases/download/v1.4.0/Color-Roll-3D-1.4.0-arm64.apk"><strong>Download Android APK · ARM64</strong></a> · <a href="https://github.com/akhilbehara999/color-roll-3d/releases/download/v1.4.1/Color-Roll-3D-1.4.1-Windows-x64.exe"><strong>Download Windows · x64</strong></a> · <a href="https://github.com/akhilbehara999/color-roll-3d/releases">Release notes</a></p>
+  <p><a href="https://github.com/akhilbehara999/color-roll-3d/releases/download/v1.4.1/Color-Roll-3D-1.4.1-Android-arm64.apk"><strong>Download Android APK · ARM64</strong></a> · <a href="https://github.com/akhilbehara999/color-roll-3d/releases/download/v1.4.1/Color-Roll-3D-1.4.1-Windows-x64.exe"><strong>Download Windows · x64</strong></a> · <a href="https://github.com/akhilbehara999/color-roll-3d/releases">Release notes</a></p>
 </div>
 
 ## The game
@@ -15,7 +15,7 @@ There are **500 puzzles across 84 chapters**. Each attempt has three hearts and 
 ## What's new in v1.4.1
 
 - Closing the Windows game now asks whether to keep playing or exit.
-- Android Back confirmation is implemented in the source. The latest signed Android download remains v1.4.0.
+- On Android, Back asks whether to keep playing or exit. The new APK installs alongside v1.4.0 with a fresh save.
 
 ## What's new in v1.4.0
 
@@ -58,15 +58,15 @@ There are **500 puzzles across 84 chapters**. Each attempt has three hearts and 
 
 ## Install on Android
 
-1. Download **Color-Roll-3D-1.4.0-arm64.apk** from [Releases](https://github.com/akhilbehara999/color-roll-3d/releases).
+1. Download **Color-Roll-3D-1.4.1-Android-arm64.apk** from [Releases](https://github.com/akhilbehara999/color-roll-3d/releases).
 2. Open the file on a device running **Android 7.0 or later** with **arm64-v8a** and OpenGL ES 3. If Android asks, allow installation from the app you used to open the APK.
-3. Launch **Color Roll 3D** and swipe to play. The game works offline and saves progress on your device. If you installed a previous release from this repo, install the update over it rather than uninstalling it first.
+3. Launch **Color Roll 3D New** and swipe to play. This version installs separately and starts with a fresh save. If you have v1.4.0 or earlier, keep it installed to retain access to your old progress. Both apps save locally.
 
 This is a sideloadable Android package, not a Google Play listing. It is not for 32-bit ARM or x86 devices. The release contains a SHA-256 checksum for verifying the download.
 
 ## Run on Windows
 
-1. Download **Color-Roll-3D-1.4.0-Windows-x64.exe** from [Releases](https://github.com/akhilbehara999/color-roll-3d/releases). The 64-bit Windows EXE includes the game data. No installer or separate PCK file is required.
+1. Download **Color-Roll-3D-1.4.1-Windows-x64.exe** from [Releases](https://github.com/akhilbehara999/color-roll-3d/releases). The 64-bit Windows EXE includes the game data. No installer or separate PCK file is required.
 2. Use arrow keys, WASD or a mouse drag to roll. **H** opens a hint, **Esc** pauses, and **F11** toggles fullscreen.
 3. The EXE is unsigned and Windows may identify it as an unrecognized app. You can compare your download with the SHA-256 checksum published alongside it. Saves are local and are not synced with Android.
 
